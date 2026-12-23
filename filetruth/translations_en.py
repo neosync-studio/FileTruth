@@ -774,4 +774,8 @@ EN = {
     'PNG 数据块数量过多，已跳过后续部分': 'Too many PNG chunks; remaining chunks were skipped',
     'JPEG 段数量过多，仅解析前一部分': 'Too many JPEG segments; only the first part was parsed',
     'ID3v2 标签帧数量过多，仅解析前一部分': 'Too many ID3v2 frames; only the first part was parsed',
+    'PNG 解析到上限后未找到结束块 IEND': 'Could not find the IEND chunk after reaching the PNG chunk limit',
+    '无法确认文件是否完整或末尾是否附加数据': 'Cannot confirm whether the file is complete or has appended data',
+    '分片品牌 (styp)': 'Segment brand (styp)',
+    'MP4 分片片段（含 moof 盒，moov 可能位于初始化片段中）': 'MP4 fragmented segment (contains moof; moov may be in the initialization segment)',
 }

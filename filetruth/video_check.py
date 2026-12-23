@@ -323,14 +323,17 @@ def analyze_mp4(report, data):
             else:
                 report.add('warn', tr('MP4 盒头部不完整'), tr('盒 ') + f"'{typ}'" + tr(' 的扩展长度字段缺失'))
     ftyps = [b for b in top if b['type'] == 'ftyp']
+    styp = [b for b in top if b['type'] == 'styp']
     moovs = [b for b in top if b['type'] == 'moov']
+    moofs = [b for b in top if b['type'] == 'moof']
     mdats = [b for b in top if b['type'] == 'mdat']
     if len(ftyps) > 1:
         report.add('warn', tr('存在多个 ftyp 盒'), tr('共 ') + f'{len(ftyps)}' + tr(' 个；可能是拼接或二次封装导致'))
     if len(moovs) > 1:
         report.add('warn', tr('存在多个 moov 盒'), tr('共 ') + f'{len(moovs)}' + tr(' 个；可能经过二次封装、拼接或编辑'))
-    if ftyps:
-        f = ftyps[0]
+    brand_box = ftyps[0] if ftyps else (styp[0] if styp else None)
+    if brand_box:
+        f = brand_box
         payload = data[f['payload']:f['end']]
         if len(payload) >= 8:
             major = _fourcc(payload[:4])
@@ -341,11 +344,12 @@ def analyze_mp4(report, data):
                 if b and b not in brands:
                     brands.append(b)
             label = major + (tr('（兼容品牌: ') + ', '.join(brands[:8]) + tr('）') if brands else '')
-            report.fact(tr('容器品牌 (ftyp)'), label)
-            if major == 'qt' or 'qt' in brands:
-                report.fact(tr('容器类型'), 'QuickTime MOV')
-            else:
-                report.fact(tr('容器类型'), 'MP4 / ISO BMFF')
+            report.fact(tr('容器品牌 (ftyp)') if ftyps else tr('分片品牌 (styp)'), label)
+            if ftyps:
+                if major == 'qt' or 'qt' in brands:
+                    report.fact(tr('容器类型'), 'QuickTime MOV')
+                else:
+                    report.fact(tr('容器类型'), 'MP4 / ISO BMFF')
     order = [b['type'] for b in top]
     if moovs and mdats:
         moov_index = min(i for i, b in enumerate(top) if b['type'] == 'moov')
@@ -357,6 +361,8 @@ def analyze_mp4(report, data):
     if not moovs:
         if limited:
             report.add('info', tr('前 400MB 内未找到 moov 盒'), tr('moov 可能位于文件更靠后的位置，未继续判定'))
+        elif moofs:
+            report.add('info', tr('MP4 分片片段（含 moof 盒，moov 可能位于初始化片段中）'))
         else:
             report.add('warn', tr('缺少 moov 盒'), tr('无法读取时长、轨道和元数据；文件可能尚未封装完成或被截断'))
     free_boxes = [b for b in top if b['type'] in ('free', 'skip')]

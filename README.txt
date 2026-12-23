@@ -1,4 +1,4 @@
-FileTruth 文件真伪检测工具 0.3.3（预览版）
+FileTruth 文件真伪检测工具 0.3.4（预览版）
 ================================================
 提示：英文说明见 README.md。
 
@@ -12,6 +12,7 @@ MP4/MOV/MP3 容器与标签取证。
 Windows PowerShell 5.1 重定向生成的 UTF-16 LE 清单；清单解析到 0 条有效条目时明确报错并返回退出码 3，不再静默通过。
 0.3.2 加强对抗输入与导出安全：修复 PE 文件内嵌 %PDF- 字符串被误判为 PDF 的问题；修复 MP4 前置 free box 导致检测被绕过的问题；将 PDF 流剥离改为线性耗时；限制 PNG zTXt、ZIP 成员、MP4 盒、JPEG 段与 ID3v2 帧的解压/内存放大；对 CSV 中以公式字符开头的单元格加单引号前缀；CLI 与 GUI 导出拒绝覆盖输入文件（包括通过符号链接指向输入文件）。
 0.3.3 修复硬链接绕过：输出路径如果是指向输入文件的硬链接，CLI 与 GUI 导出同样拒绝写入。
+0.3.4 修复两处解析回归：PNG 数据块超过 100000 上限提前停止解析时，不再误报全部数据块 CRC 校验通过，并继续检查 IEND 之后的附加数据（找不到 IEND 时给出警告）；MP4 检测不再受前 64 个 free box 限制，并支持识别以 styp 开头、包含 moof 的 DASH/fMP4 分片，不再误报缺少 moov 盒。
 
 二、怎么用
 界面语言支持 English（默认）、简体中文、日本語。
@@ -223,4 +224,4 @@ HKEY_CURRENT_USER\Software\Classes\Directory\shell\FileTruth，关闭时删除�
 八、重新跑测试
   .venv\Scripts\python.exe tests\make_samples.py
   .venv\Scripts\python.exe tests\run_tests.py
-最近一次结果：Windows 本地 164 passed, 0 failed；云主机 Linux 166 passed, 0 failed。
+最近一次结果：Windows 本地 167 passed, 0 failed；云主机 Linux 169 passed, 0 failed。

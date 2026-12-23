@@ -50,7 +50,7 @@ def _looks_mp4(d):
     n = len(d)
     i = 0
     seen_media = False
-    for _ in range(64):
+    for _ in range(200000):
         if i + 8 > n:
             return seen_media
         raw_size = int.from_bytes(d[i:i + 4], 'big')
@@ -65,13 +65,11 @@ def _looks_mp4(d):
             size = n - i
         else:
             size = raw_size
-        if typ == b'ftyp':
+        if typ in (b'ftyp', b'styp', b'moov', b'moof'):
             return True
-        if typ not in (b'free', b'skip', b'wide', b'mdat', b'moov', b'uuid', b'pnot', b'pdin'):
+        if typ not in (b'free', b'skip', b'wide', b'mdat', b'uuid', b'pnot', b'pdin', b'sidx', b'emsg', b'prft'):
             return seen_media
-        if typ == b'moov':
-            return True
-        if typ in (b'mdat', b'uuid'):
+        if typ in (b'mdat', b'uuid', b'sidx', b'emsg'):
             seen_media = True
         if size < header or i + size > n:
             return seen_media or typ in (b'mdat', b'moov')

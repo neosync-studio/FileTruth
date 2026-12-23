@@ -341,9 +341,17 @@ def _png_check(report, data):
             break
     if crc_bad:
         report.add('warn', tr('PNG 有 ') + f'{crc_bad}' + tr(' 个数据块 CRC 校验失败'), tr('数据块内容与自带的校验值对不上，说明文件被改动过或者损坏'))
-    elif i > 8:
+    elif i > 8 and not stopped_early:
         report.add('ok', tr('PNG 全部数据块 CRC 校验通过'))
-    if i and i < len(data) and not stopped_early:
+    if stopped_early:
+        pos = data.find(b'\x00\x00\x00\x00IEND\xae\x42\x60\x82', i)
+        if pos != -1:
+            tail = data[pos + 12:]
+            if tail:
+                report.add('warn', tr('PNG 末尾附加了 ') + f'{len(tail)}' + tr(' 字节额外数据'), _describe_tail(tail))
+        else:
+            report.add('warn', tr('PNG 解析到上限后未找到结束块 IEND'), tr('无法确认文件是否完整或末尾是否附加数据'))
+    elif i and i < len(data):
         tail = data[i:]
         report.add('warn', tr('PNG 末尾附加了 ') + f'{len(tail)}' + tr(' 字节额外数据'), _describe_tail(tail))
     for key, val in texts:

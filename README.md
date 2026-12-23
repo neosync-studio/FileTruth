@@ -1,4 +1,4 @@
-FileTruth File Authenticity Check Tool 0.3.3 (preview)
+FileTruth File Authenticity Check Tool 0.3.4 (preview)
 
 1. What is this
 A fully local file authenticity inspection tool. It does not upload any file and does not use the network.
@@ -8,6 +8,7 @@ Version 0.3.0 adds screenshot authenticity clues with a heatmap and clipboard pa
 Version 0.3.1 fixes hash manifest parsing: GNU --tag / BSD lines with a space before the parenthesis, UTF-8 BOM and UTF-16 (PowerShell 5.1 redirection) manifests, and an explicit error with exit code 3 when no entry can be parsed.
 Version 0.3.2 hardens adversarial input handling and export safety: PE files containing a %PDF- string are no longer misclassified; MP4 files with a leading free box are still detected; PDF stream stripping is linear-time; decompression and memory bombs in PNG zTXt, ZIP members, MP4 boxes, JPEG segments and ID3v2 frames are bounded; CSV cells starting with formula characters are neutralized; and CLI/GUI exports refuse to overwrite input files, including symbolic links.
 Version 0.3.3 closes a hard-link bypass: output paths that are hard links to an input file are also rejected by CLI and GUI exports.
+Version 0.3.4 fixes two parsing regressions: when a PNG exceeds the 100000-chunk limit, the report no longer claims all chunk CRCs passed and still checks for trailing data after IEND (reporting a warning if IEND is not found); MP4 detection now skips past more than 64 leading free boxes and recognizes DASH/fMP4 segments that start with styp and contain moof without falsely warning about a missing moov.
 
 Supported languages: English (default), Simplified Chinese, Japanese.
 On the very first GUI launch, FileTruth asks you to choose one of the three languages and remembers the choice.
@@ -196,4 +197,4 @@ It needs no administrator rights and does not affect other users. It stays disab
 On Linux cloud (system Python 3.10 with pillow and tkinterdnd2 in .pylibs310, under xvfb):
   PYTHONPATH=.pylibs310 xvfb-run -a /usr/bin/python3 tests/run_tests.py
 
-Last results: Windows local 164 passed, 0 failed; Linux cloud 166 passed, 0 failed.
+Last results: Windows local 167 passed, 0 failed; Linux cloud 169 passed, 0 failed.

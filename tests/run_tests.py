@@ -447,6 +447,16 @@ def main():
     _png_dt = _time.time() - _t0
     check(any("PNG 数据块数量过多，已跳过后续部分" in x.title for x in _pcrep.findings) and _png_dt < 3.0,
           "PNG 海量数据块被限制解析数量", f"dt={_png_dt:.2f}s titles={titles(_pcrep)}")
+    # 10b. PNG 块数到上限后不得误报全部通过，且仍要检测 IEND 之后的附加数据
+    _valid_text_chunk = b"\x00\x00\x00\x00tEXt" + _struct.pack(">I", _zlib.crc32(b"tEXt") & 0xFFFFFFFF)
+    _limit_png = os.path.join(tmpdir, "limit_tail.png")
+    with open(_limit_png, "wb") as f:
+        f.write(_base_png[:-12] + _valid_text_chunk * 99998 + _base_png[-12:] + b"MZ_FakeExecutable" + b"X" * 50)
+    _limrep = analyze_file(_limit_png)
+    _lim_titles = titles(_limrep)
+    check(_limrep.verdict == "warn" and "PNG 末尾附加了" in _lim_titles and "全部数据块 CRC 校验通过" not in _lim_titles,
+          "PNG 块数达上限后不误报 CRC 全部通过且仍检出 IEND 后附加数据",
+          f"verdict={_limrep.verdict} titles={_lim_titles}")
     # 11. JPEG 海量微小段限制
     _many_jpg = os.path.join(tmpdir, "many_segs.jpg")
     with open(_many_jpg, "wb") as f:
@@ -477,6 +487,27 @@ def main():
     _wrep = analyze_file(_wrap_mp4)
     check(_wrep.kind == "mp4" and _wrep.verdict == "warn" and "时间倒挂" in titles(_wrep),
           "MP4 前置 free box 仍能识别并检测", f"kind={_wrep.kind} verdict={_wrep.verdict} titles={titles(_wrep)}")
+    # 11d. MP4 前置超过 64 个 free box 仍能识别
+    _free64 = os.path.join(tmpdir, "free64.mp4")
+    with open(_free64, "wb") as f:
+        f.write(b"\x00\x00\x00\x08free" * 64 + b"\x00\x00\x00\x10ftypisom\x00\x00\x00\x00")
+    _f64rep = analyze_file(_free64)
+    check(_f64rep.kind == "mp4" and "缺少 moov 盒" in titles(_f64rep),
+          "MP4 前置 64 个 free box 仍能识别为 MP4", f"kind={_f64rep.kind} titles={titles(_f64rep)}")
+    # 11e. styp 开头的 DASH/fMP4 分片识别
+    _styp_box = _struct.pack(">I", 24) + b"styp" + b"msdh" + b"\x00\x00\x00\x00" + b"msdh" + b"msix"
+    _moof_box = _struct.pack(">I", 8) + b"moof"
+    _mdat_box = _struct.pack(">I", 8) + b"mdat"
+    _dash = os.path.join(tmpdir, "dash_segment.mp4")
+    with open(_dash, "wb") as f:
+        f.write(_styp_box + _moof_box + _mdat_box)
+    _dashrep = analyze_file(_dash)
+    _dash_titles = titles(_dashrep)
+    check(_dashrep.kind == "mp4" and _dashrep.verdict == "clean"
+          and "MP4 分片片段" in _dash_titles and "缺少 moov 盒" not in _dash_titles
+          and any(k == "分片品牌 (styp)" for k, _ in _dashrep.facts),
+          "styp 开头的 DASH/fMP4 分片可识别且不误报缺少 moov",
+          f"kind={_dashrep.kind} verdict={_dashrep.verdict} titles={_dash_titles} facts={_dashrep.facts}")
     # 12. 符号链接输出不得绕过覆盖保护
     _orig_sl = os.path.join(tmpdir, "orig_sl.png")
     _link_sl = os.path.join(tmpdir, "out_sl.png")
