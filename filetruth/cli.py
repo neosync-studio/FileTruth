@@ -64,6 +64,9 @@ def _do_verify(manifest, base):
     print(tr('汇总: 一致 ') + f"{s['ok']}" + tr(' / 不一致 ') + f"{s['mismatch']}" + tr(' / 缺失 ') + f"{s['missing']}" + tr(' / 格式错误 ') + f"{s['bad_format']}")
     return 0 if s['mismatch'] == 0 and s['missing'] == 0 and (s['bad_format'] == 0) else 2
 
+def _norm_path(path):
+    return os.path.normcase(os.path.realpath(path))
+
 def _do_compare_tree(args):
     try:
         res = compare_trees(args.compare_tree[0], args.compare_tree[1])
@@ -71,6 +74,13 @@ def _do_compare_tree(args):
         print(tr('文件夹对比失败: ') + f'{e}', file=sys.stderr)
         return 3
     if args.tree_html:
+        out_norm = _norm_path(args.tree_html)
+        for e in res['entries']:
+            for key in ('path_a', 'path_b'):
+                p = e.get(key)
+                if p and _norm_path(p) == out_norm:
+                    print(tr('输出路径不能与输入文件相同，请换一个文件名'), file=sys.stderr)
+                    return 3
         try:
             export_tree_compare_html(res, args.tree_html)
             print(tr('HTML 对比报告已导出: ') + f'{args.tree_html}', file=sys.stderr)
@@ -147,6 +157,13 @@ def main(argv=None):
         else:
             print(tr('路径不存在: ') + f'{path}', file=sys.stderr)
             code = 3
+    input_norms = {_norm_path(p) for p in targets}
+    if args.compare and os.path.isfile(args.compare):
+        input_norms.add(_norm_path(args.compare))
+    for out_path in (args.html, args.csv, args.heatmap):
+        if out_path and _norm_path(out_path) in input_norms:
+            print(tr('输出路径不能与输入文件相同，请换一个文件名'), file=sys.stderr)
+            return 3
     outputs = []
     heat_info = None
     if args.heatmap and len(targets) != 1:

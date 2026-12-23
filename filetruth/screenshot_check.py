@@ -149,18 +149,24 @@ def analyze_heatmap(im, data=None, kind=None, max_side=1024):
     return stats
 
 
+MAX_HEATMAP_BYTES = 400 * 1024 * 1024
+MAX_HEATMAP_PIXELS = 64_000_000
+
 def render_heatmap(path_or_data, out_path, kind=None, max_side=1024):
     Image, _, _ = _load_pillow()
-    data = None
     if isinstance(path_or_data, (bytes, bytearray)):
+        if len(path_or_data) > MAX_HEATMAP_BYTES:
+            raise ValueError(tr('文件超过 400MB，无法生成热力图'))
         data = bytes(path_or_data)
-        im = Image.open(io.BytesIO(data))
-        im.load()
     else:
         with open(path_or_data, 'rb') as f:
-            data = f.read()
-        im = Image.open(io.BytesIO(data))
-        im.load()
+            data = f.read(MAX_HEATMAP_BYTES + 1)
+        if len(data) > MAX_HEATMAP_BYTES:
+            raise ValueError(tr('文件超过 400MB，无法生成热力图'))
+    im = Image.open(io.BytesIO(data))
+    if im.width * im.height > MAX_HEATMAP_PIXELS:
+        raise ValueError(tr('图片像素过大，无法生成热力图'))
+    im.load()
     if kind is None:
         fmt = (im.format or '').upper()
         kind = 'jpeg' if fmt in ('JPEG', 'JPG') else fmt.lower()

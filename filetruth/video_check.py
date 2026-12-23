@@ -7,6 +7,8 @@ from .util import human_size
 _EPOCH_1904 = datetime.datetime(1904, 1, 1, tzinfo=datetime.timezone.utc)
 _CONTAINERS = {'moov', 'trak', 'mdia', 'minf', 'stbl', 'udta', 'edts', 'dinf', 'mvex', 'moof', 'traf'}
 _META_CONTAINERS = {'meta', 'ilst'}
+MAX_BOXES = 50000
+MAX_ID3_FRAMES = 5000
 
 
 def _parse_boxes(data, start, end):
@@ -14,6 +16,10 @@ def _parse_boxes(data, start, end):
     errors = []
     i = start
     while i + 8 <= end:
+        if len(boxes) >= MAX_BOXES:
+            typ = data[i + 4:i + 8].decode('latin-1', 'replace')
+            errors.append(('limit', typ, end - i))
+            break
         size = struct.unpack('>I', data[i:i + 4])[0]
         typ = data[i + 4:i + 8].decode('latin-1', 'replace')
         header = 8
@@ -312,6 +318,8 @@ def analyze_mp4(report, data):
                     report.add('danger', tr('MP4 文件被截断（mdat 媒体数据不完整）'), tr('mdat 盒声明 ') + f'{declared}' + tr(' 字节，实际只剩 ') + f'{remain}' + tr(' 字节'))
                 else:
                     report.add('warn', tr('MP4 盒结构异常或文件被截断'), tr('盒 ') + f"'{typ}'" + tr(' 声明 ') + f'{declared}' + tr(' 字节，实际只剩 ') + f'{remain}' + tr(' 字节'))
+            elif kind == 'limit':
+                report.add('info', tr('MP4 盒数量过多，仅解析前一部分'))
             else:
                 report.add('warn', tr('MP4 盒头部不完整'), tr('盒 ') + f"'{typ}'" + tr(' 的扩展长度字段缺失'))
     ftyps = [b for b in top if b['type'] == 'ftyp']
@@ -505,7 +513,7 @@ def _decode_id3_text(payload):
     if not payload:
         return ''
     enc = payload[0]
-    raw = payload[1:]
+    raw = payload[1:2049]
     try:
         if enc == 0:
             return raw.split(b'\x00')[0].decode('latin-1', 'replace').strip()
@@ -541,8 +549,13 @@ def _parse_id3v2(report, data, start):
     tags = {}
     apic = 0
     comm = ''
+    frames = 0
     if ver >= 3:
         while pos + 10 <= body_end:
+            if frames >= MAX_ID3_FRAMES:
+                report.add('info', tr('ID3v2 标签帧数量过多，仅解析前一部分'))
+                break
+            frames += 1
             fid = data[pos:pos + 4]
             if fid == b'\x00\x00\x00\x00' or not all((48 <= c <= 57 or 65 <= c <= 90) for c in fid):
                 break
@@ -572,7 +585,7 @@ def _parse_id3v2(report, data, start):
                 apic += 1
             elif name == 'COMM' and not comm:
                 try:
-                    comm = raw[4:].decode('utf-8', 'replace').strip('\x00 ')
+                    comm = raw[4:2052].decode('utf-8', 'replace').strip('\x00 ')
                 except Exception:
                     comm = ''
             pos += 10 + fsize

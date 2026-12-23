@@ -46,6 +46,40 @@ def classify_zip(path):
         return 'jar'
     return 'zip'
 
+def _looks_mp4(d):
+    n = len(d)
+    i = 0
+    seen_media = False
+    for _ in range(64):
+        if i + 8 > n:
+            return seen_media
+        raw_size = int.from_bytes(d[i:i + 4], 'big')
+        typ = d[i + 4:i + 8]
+        header = 8
+        if raw_size == 1:
+            if i + 16 > n:
+                return seen_media
+            size = int.from_bytes(d[i + 8:i + 16], 'big')
+            header = 16
+        elif raw_size == 0:
+            size = n - i
+        else:
+            size = raw_size
+        if typ == b'ftyp':
+            return True
+        if typ not in (b'free', b'skip', b'wide', b'mdat', b'moov', b'uuid', b'pnot', b'pdin'):
+            return seen_media
+        if typ == b'moov':
+            return True
+        if typ in (b'mdat', b'uuid'):
+            seen_media = True
+        if size < header or i + size > n:
+            return seen_media or typ in (b'mdat', b'moov')
+        i += size
+        if i >= n:
+            return seen_media
+    return seen_media
+
 def detect_kind(path, data):
     d = data
     if d[:3] == b'\xff\xd8\xff':
@@ -60,8 +94,6 @@ def detect_kind(path, data):
         return 'webp'
     if d[:4] in (b'II*\x00', b'MM\x00*'):
         return 'tiff'
-    if b'%PDF-' in d[:1024]:
-        return 'pdf'
     if d[:4] == b'\x7fELF':
         return 'elf'
     if d[:2] == b'MZ' and len(d) >= 64:
@@ -78,7 +110,7 @@ def detect_kind(path, data):
         return 'gzip'
     if d[:8] == OLE_SIG:
         return 'ole'
-    if len(d) >= 12 and d[4:8] == b'ftyp':
+    if _looks_mp4(d):
         return 'mp4'
     if d[:4] == b'RIFF' and d[8:12] == b'WAVE':
         return 'wav'
@@ -86,6 +118,8 @@ def detect_kind(path, data):
         return 'mp3'
     if d[:16] == b'SQLite format 3\x00':
         return 'sqlite'
+    if b'%PDF-' in d[:1024]:
+        return 'pdf'
     if _is_text(d):
         return 'text'
     return 'unknown'

@@ -4,11 +4,11 @@ import re
 from .model import Report
 INFO_KEYS = (b'Title', b'Author', b'Creator', b'Producer', b'CreationDate', b'ModDate', b'Subject', b'Keywords')
 
-def _pdf_literal(data, start):
+def _pdf_literal(data, start, max_len=65536):
     depth = 0
     out = bytearray()
     i = start
-    n = len(data)
+    n = min(len(data), start + max_len)
     esc = {ord('n'): 10, ord('r'): 13, ord('t'): 9, ord('b'): 8, ord('f'): 12, ord('('): 40, ord(')'): 41, ord('\\'): 92}
     while i < n:
         c = data[i]
@@ -74,7 +74,7 @@ def _extract_info(visible):
             if visible[p:p + 1] == b'(':
                 raw, _ = _pdf_literal(visible, p)
             else:
-                e = visible.find(b'>', p)
+                e = visible.find(b'>', p, min(len(visible), p + 1 + 131072))
                 if e == -1:
                     continue
                 hx = re.sub(b'\\s+', b'', visible[p + 1:e])
@@ -98,13 +98,41 @@ def _pdf_date(s):
     parts = [p or '00' for p in m.groups()]
     return '{}-{}-{} {}:{}:{}'.format(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5])
 
+def _strip_streams(data):
+    out = bytearray()
+    i = 0
+    n = len(data)
+    while i < n:
+        j = data.find(b'stream', i)
+        if j < 0:
+            out += data[i:]
+            break
+        k = j + 6
+        if data[k:k + 2] == b'\r\n':
+            start = k + 2
+        elif data[k:k + 1] == b'\n':
+            start = k + 1
+        else:
+            out += data[i:k]
+            i = k
+            continue
+        end = data.find(b'endstream', start)
+        if end < 0:
+            out += data[i:]
+            break
+        out += data[i:j]
+        out.append(32)
+        i = end + 9
+    return bytes(out)
+
+
 def analyze_pdf(report, data):
     m = re.match(b'%PDF-(\\d\\.\\d)', data[:1024])
     if m:
         report.fact(tr('PDF 版本'), m.group(1).decode('ascii', 'replace'))
     else:
         report.add('warn', tr('文件头缺少 %PDF- 标识'), tr('不符合标准 PDF 开头，可能是改后缀得到的文件'))
-    visible = re.sub(b'(?s)stream\\r?\\n.*?endstream', b' ', data)
+    visible = _strip_streams(data)
     eof_count = len(re.findall(b'%%EOF', visible))
     xref_count = len(re.findall(b'(?m)(?:^|[\\r\\n])xref[\\s\\r\\n]', visible)) + len(re.findall(b'/Type\\s*/XRef', visible))
     has_prev = b'/Prev' in visible

@@ -11,6 +11,12 @@ try:
 except Exception:
     Image = None
 EDIT_SOFTWARE = ('photoshop', 'adobe', 'lightroom', 'gimp', 'snapseed', 'picsart', 'canva', 'corel', 'paint.net', 'affinity', 'inkscape', 'meitu', '美图', '醒图', '光影', 'acdsee', 'pixelmator', 'krita', 'capture one', 'dxo', 'luminar', 'picasa', 'fotor', 'fotor', '剪映', '美颜', '轻颜', 'b612')
+MAX_DECODE_PIXELS = 64_000_000
+MAX_PNG_TEXT_CHUNK = 1024 * 1024
+MAX_PNG_TEXT_BYTES = 2 * 1024 * 1024
+MAX_PNG_CHUNKS = 100000
+MAX_JPEG_SEGMENTS = 20000
+MAX_JPEG_SEGMENT_BYTES = 32 * 1024 * 1024
 AI_KEYS = ('parameters', 'prompt', 'workflow', 'sd-metadata', 'invokeai_metadata', 'invokeai_graph')
 ZIGZAG = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
 IJG_LUMA = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99]
@@ -272,38 +278,64 @@ def _png_check(report, data):
     crc_bad = 0
     texts = []
     dims = None
+    skipped_text = False
+    text_bytes = 0
+    chunks = 0
+    stopped_early = False
+    mv = memoryview(data)
     while i + 8 <= len(data):
+        if chunks >= MAX_PNG_CHUNKS:
+            report.add('info', tr('PNG 数据块数量过多，已跳过后续部分'))
+            stopped_early = True
+            break
+        chunks += 1
         ln = struct.unpack('>I', data[i:i + 4])[0]
         typ = data[i + 4:i + 8]
         if i + 12 + ln > len(data):
             report.add('danger', tr('PNG 数据块被截断'), f"{typ.decode('latin-1', 'replace')}" + tr(' 块声明长度 ') + f'{ln}' + tr(' 超出文件范围，文件可能损坏或被剪裁'))
             break
-        payload = data[i + 8:i + 8 + ln]
+        payload = mv[i + 8:i + 8 + ln]
         crc = struct.unpack('>I', data[i + 8 + ln:i + 12 + ln])[0]
-        calc = zlib.crc32(typ + payload) & 4294967295
+        calc = zlib.crc32(payload, zlib.crc32(typ)) & 4294967295
         if calc != crc:
             crc_bad += 1
         if typ == b'IHDR' and ln >= 8:
             w, h = struct.unpack('>II', payload[:8])
             dims = (w, h)
-        elif typ == b'tEXt' and ln >= 3:
-            if b'\x00' in payload:
-                key, val = payload.split(b'\x00', 1)
-                texts.append((key.decode('latin-1', 'replace'), val.decode('latin-1', 'replace')))
-        elif typ == b'iTXt' and ln >= 3:
-            parts = payload.split(b'\x00', 5)
-            if len(parts) >= 5:
-                key = parts[0].decode('latin-1', 'replace')
-                val = parts[-1].decode('utf-8', 'replace')
-                texts.append((key, val))
-        elif typ == b'zTXt':
-            if b'\x00' in payload:
-                key, rest = payload.split(b'\x00', 1)
-                try:
-                    val = zlib.decompress(rest[1:]).decode('latin-1', 'replace')
-                except Exception:
-                    val = ''
-                texts.append((key.decode('latin-1', 'replace'), val))
+        elif typ in (b'tEXt', b'iTXt', b'zTXt'):
+            if skipped_text or ln > MAX_PNG_TEXT_CHUNK or text_bytes + ln > MAX_PNG_TEXT_BYTES:
+                if not skipped_text:
+                    report.add('info', tr('PNG 文本块体积过大，已跳过'))
+                    skipped_text = True
+            else:
+                text_bytes += ln
+                pb = payload.tobytes()
+                if typ == b'tEXt' and ln >= 3:
+                    if b'\x00' in pb:
+                        key, val = pb.split(b'\x00', 1)
+                        texts.append((key.decode('latin-1', 'replace'), val.decode('latin-1', 'replace')))
+                elif typ == b'iTXt' and ln >= 3:
+                    parts = pb.split(b'\x00', 5)
+                    if len(parts) >= 5:
+                        key = parts[0].decode('latin-1', 'replace')
+                        val = parts[-1].decode('utf-8', 'replace')
+                        texts.append((key, val))
+                elif typ == b'zTXt':
+                    if b'\x00' in pb:
+                        key, rest = pb.split(b'\x00', 1)
+                        val = ''
+                        try:
+                            dec = zlib.decompressobj()
+                            raw = dec.decompress(rest[1:], MAX_PNG_TEXT_BYTES + 1)
+                            if len(raw) > MAX_PNG_TEXT_BYTES or dec.unconsumed_tail or not dec.eof:
+                                if not skipped_text:
+                                    report.add('info', tr('PNG 文本块体积过大，已跳过'))
+                                    skipped_text = True
+                            else:
+                                val = raw.decode('latin-1', 'replace')
+                        except Exception:
+                            val = ''
+                        texts.append((key.decode('latin-1', 'replace'), val))
         i += 12 + ln
         if typ == b'IEND':
             break
@@ -311,7 +343,7 @@ def _png_check(report, data):
         report.add('warn', tr('PNG 有 ') + f'{crc_bad}' + tr(' 个数据块 CRC 校验失败'), tr('数据块内容与自带的校验值对不上，说明文件被改动过或者损坏'))
     elif i > 8:
         report.add('ok', tr('PNG 全部数据块 CRC 校验通过'))
-    if i and i < len(data):
+    if i and i < len(data) and not stopped_early:
         tail = data[i:]
         report.add('warn', tr('PNG 末尾附加了 ') + f'{len(tail)}' + tr(' 字节额外数据'), _describe_tail(tail))
     for key, val in texts:
@@ -351,8 +383,12 @@ def _describe_tail(tail):
 def _jpeg_check(report, data, im=None):
     i = 2
     segs = []
+    seg_bytes = 0
     n = len(data)
     while i + 4 <= n:
+        if len(segs) >= MAX_JPEG_SEGMENTS or seg_bytes > MAX_JPEG_SEGMENT_BYTES:
+            report.add('info', tr('JPEG 段数量过多，仅解析前一部分'))
+            break
         if data[i] != 255:
             break
         while i < n and data[i] == 255:
@@ -374,6 +410,7 @@ def _jpeg_check(report, data, im=None):
         if ln < 2:
             break
         payload = data[i + 2:i + ln]
+        seg_bytes += len(payload)
         segs.append((marker, payload))
         i += ln
     app13 = 0
@@ -457,10 +494,14 @@ def analyze_image(report, data, path):
         report.add('danger', tr('图片未通过完整性校验'), f'{type(e).__name__}: {e}')
     try:
         im = Image.open(io.BytesIO(data))
-        im.load()
-        report.fact(tr('尺寸'), f'{im.width} x {im.height}')
-        report.fact(tr('色彩模式'), im.mode)
-        report.add('ok', tr('图片可以正常解码'), f'{im.format}  {im.width} x {im.height}  {im.mode}')
+        if im.width * im.height > MAX_DECODE_PIXELS:
+            report.add('info', tr('图片像素过大，已跳过完整解码'), f'{im.width} x {im.height}')
+            im = None
+        else:
+            im.load()
+            report.fact(tr('尺寸'), f'{im.width} x {im.height}')
+            report.fact(tr('色彩模式'), im.mode)
+            report.add('ok', tr('图片可以正常解码'), f'{im.format}  {im.width} x {im.height}  {im.mode}')
     except Exception as e:
         report.add('warn', tr('图片解码失败或不完整（可能被截断或损坏）'), f'{type(e).__name__}: {e}')
     if im is not None:

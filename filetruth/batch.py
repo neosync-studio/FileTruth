@@ -155,13 +155,19 @@ def verify_manifest(manifest_path, base_dir=None):
 def _sorted_reports(reports):
     return sorted(reports, key=lambda r: (-VERDICT_RANK.get(r.verdict, 0), os.path.basename(r.path).lower()))
 
+def _csv_safe_cell(value):
+    s = '' if value is None else str(value)
+    if s[:1] in ('=', '+', '-', '@', '\t', '\r'):
+        return "'" + s
+    return s
+
 def export_csv(reports, out_path):
     reps = _sorted_reports(reports)
     with open(out_path, 'w', encoding='utf-8-sig', newline='') as f:
         w = csv.writer(f)
         w.writerow([tr('文件名'), tr('路径'), tr('大小(字节)'), tr('类型'), tr('结论'), tr('危险数'), tr('注意数'), tr('提示数'), 'SHA256'])
         for r in reps:
-            w.writerow([os.path.basename(r.path), r.path, r.size, r.kind_label, VERDICT_LABEL[r.verdict], r.count('danger'), r.count('warn'), r.count('info'), r.hashes.get('sha256', '')])
+            w.writerow([_csv_safe_cell(os.path.basename(r.path)), _csv_safe_cell(r.path), r.size, _csv_safe_cell(r.kind_label), _csv_safe_cell(VERDICT_LABEL[r.verdict]), r.count('danger'), r.count('warn'), r.count('info'), r.hashes.get('sha256', '')])
     return out_path
 CSS = '\n* { box-sizing: border-box; }\nbody { margin: 0; font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif; background: #f3f4f6; color: #111827; }\nheader { background: #ffffff; padding: 22px 28px 14px; border-bottom: 1px solid #e5e7eb; }\nh1 { margin: 0 0 4px; font-size: 22px; }\n.meta { color: #6b7280; font-size: 13px; margin: 0 0 12px; }\n.chips span { display: inline-block; border-radius: 999px; padding: 3px 12px; font-size: 13px; margin-right: 8px; font-weight: 600; }\n.chip-all { background: #e5e7eb; color: #374151; }\n.chip-clean { background: #dcfce7; color: #166534; }\n.chip-warn { background: #fef3c7; color: #92400e; }\n.chip-danger { background: #fee2e2; color: #991b1b; }\nmain { padding: 18px 28px 40px; }\ndetails.item { background: #ffffff; border: 1px solid #e5e7eb; border-left: 5px solid #9ca3af; border-radius: 8px; margin-bottom: 10px; }\ndetails.item.clean { border-left-color: #16a34a; }\ndetails.item.warn { border-left-color: #d97706; }\ndetails.item.danger { border-left-color: #dc2626; }\ndetails.item summary { cursor: pointer; padding: 12px 16px; font-size: 14px; list-style: none; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }\ndetails.item summary::-webkit-details-marker { display: none; }\n.badge { display: inline-block; border-radius: 6px; padding: 2px 8px; font-size: 12px; font-weight: 700; color: #fff; }\n.clean .badge { background: #16a34a; }\n.warn .badge { background: #d97706; }\n.danger .badge { background: #dc2626; }\n.fname { font-weight: 700; }\n.fkind { color: #4b5563; font-size: 12px; }\n.fsize { color: #6b7280; font-size: 12px; margin-left: auto; }\n.body { border-top: 1px solid #f3f4f6; padding: 10px 16px 14px; }\ntable.facts { border-collapse: collapse; width: 100%; margin-bottom: 8px; font-size: 13px; }\ntable.facts td { padding: 3px 8px 3px 0; vertical-align: top; }\ntable.facts td.k { color: #6b7280; white-space: nowrap; width: 1%; padding-right: 14px; }\n.finding { font-size: 13px; margin: 5px 0; }\n.finding .lv { font-weight: 700; margin-right: 6px; }\n.finding.ok .lv { color: #15803d; }\n.finding.info .lv { color: #1d4ed8; }\n.finding.warn .lv { color: #b45309; }\n.finding.danger .lv { color: #b91c1c; }\n.finding .detail { color: #4b5563; font-size: 12px; margin: 2px 0 0 2px; white-space: pre-wrap; }\n.sha { font-family: Consolas, monospace; font-size: 11px; color: #6b7280; word-break: break-all; margin-top: 6px; }\nfooter { color: #9ca3af; font-size: 12px; text-align: center; padding: 10px 0 30px; }\n'
 

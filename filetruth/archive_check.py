@@ -1,15 +1,34 @@
 from .i18n import tr
 
 import io
+import os
 import struct
 import zipfile
 from xml.etree import ElementTree as ET
 from .model import Report
 from .util import human_size
 EXEC_EXTS = ('.exe', '.dll', '.scr', '.com', '.pif', '.bat', '.cmd', '.vbs', '.vbe', '.jse', '.ps1', '.hta', '.msi', '.lnk', '.cpl', '.reg')
+ZIP_CRC_TEST_LIMIT = 256 * 1024 * 1024
+ZIP_MEMBER_READ_LIMIT = 4 * 1024 * 1024
+
+
+def _zip_read_limited(zf, name, limit=ZIP_MEMBER_READ_LIMIT):
+    try:
+        info = zf.getinfo(name)
+        if info.file_size > limit:
+            return None
+        with zf.open(info) as f:
+            raw = f.read(limit + 1)
+    except Exception:
+        return None
+    if len(raw) > limit:
+        return None
+    return raw
+
 
 def _office_meta(report, zf, names):
     lower = [n.lower() for n in names]
+    skipped_large = False
     macros = [n for n in names if n.lower().endswith('vbaproject.bin')]
     if macros:
         report.add('warn', tr('文档包含 VBA 宏工程 (vbaProject.bin)'), tr('打开文档时可能执行宏代码，除非确认来源否则不要启用宏'))
@@ -19,8 +38,12 @@ def _office_meta(report, zf, names):
     ext_links = []
     for n in names:
         if n.lower().endswith('.rels'):
+            raw = _zip_read_limited(zf, n)
+            if raw is None:
+                skipped_large = True
+                continue
             try:
-                txt = zf.read(n).decode('utf-8', 'replace')
+                txt = raw.decode('utf-8', 'replace')
             except Exception:
                 continue
             if 'TargetMode="External"' in txt and 'hyperlink' not in n.lower():
@@ -36,8 +59,12 @@ def _office_meta(report, zf, names):
     app = {}
     for target in ('docProps/core.xml', 'docProps/app.xml'):
         try:
-            raw = zf.read(target)
+            zf.getinfo(target)
         except KeyError:
+            continue
+        raw = _zip_read_limited(zf, target)
+        if raw is None:
+            skipped_large = True
             continue
         try:
             root = ET.fromstring(raw)
@@ -80,10 +107,15 @@ def _office_meta(report, zf, names):
             report.add('info', tr('文档由 ') + f'{appname}' + tr(' 生成/保存'))
         if company:
             report.fact(tr('公司'), company)
+    if skipped_large:
+        report.add('info', tr('压缩包内部分条目过大，已跳过读取'))
 
 def analyze_zip(report, path, data, kind):
     try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
+        if path and os.path.isfile(path):
+            zf = zipfile.ZipFile(path)
+        else:
+            zf = zipfile.ZipFile(io.BytesIO(data))
     except Exception as e:
         report.add('danger', tr('ZIP 结构损坏，无法正常打开'), f'{type(e).__name__}: {e}')
         return
@@ -91,20 +123,24 @@ def analyze_zip(report, path, data, kind):
         infos = zf.infolist()
         names = [i.filename for i in infos]
         report.fact(tr('压缩包条目数'), len(infos))
-        bad = None
-        try:
-            bad = zf.testzip()
-        except Exception:
-            bad = tr('(校验异常)')
-        if bad:
-            report.add('warn', tr('压缩包内有文件的 CRC 校验失败'), tr('首个出错文件: ') + f'{bad}' + tr('；内容损坏或被改动'))
-        else:
-            report.add('ok', tr('压缩包内全部文件 CRC 校验通过'))
         total = sum((i.file_size for i in infos))
         comp = sum((i.compress_size for i in infos)) or 1
-        report.fact(tr('解压后总大小'), human_size(total))
-        if total > 50 * 1024 * 1024 and total / comp > 100:
+        ratio_bomb = total > 50 * 1024 * 1024 and total / comp > 100
+        if ratio_bomb:
             report.add('warn', tr('压缩比异常高，疑似压缩炸弹'), f'{human_size(comp)}' + tr(' 解压后达 ') + f'{human_size(total)}')
+        if ratio_bomb or total > ZIP_CRC_TEST_LIMIT:
+            report.add('info', tr('解压后体积较大或压缩比过高，已跳过全量 CRC 校验'), human_size(comp) + ' -> ' + human_size(total))
+        else:
+            bad = None
+            try:
+                bad = zf.testzip()
+            except Exception:
+                bad = tr('(校验异常)')
+            if bad:
+                report.add('warn', tr('压缩包内有文件的 CRC 校验失败'), tr('首个出错文件: ') + f'{bad}' + tr('；内容损坏或被改动'))
+            else:
+                report.add('ok', tr('压缩包内全部文件 CRC 校验通过'))
+        report.fact(tr('解压后总大小'), human_size(total))
         susp = [n for n in names if n.lower().endswith(EXEC_EXTS)]
         if susp:
             report.add('info', tr('压缩包内含 ') + f'{len(susp)}' + tr(' 个可执行/脚本类文件'), tr('、').join(susp[:6]) + (tr(' 等') if len(susp) > 6 else ''))
@@ -118,11 +154,10 @@ def analyze_zip(report, path, data, kind):
                 if low.endswith('.apk') and kind == 'zip':
                     report.add('info', tr('压缩包内含 APK 安装包'), n)
                 if kind == 'jar' and low == 'meta-inf/manifest.mf':
-                    try:
-                        txt = zf.read(n).decode('utf-8', 'replace')[:300]
+                    raw = _zip_read_limited(zf, n, 256 * 1024)
+                    if raw is not None:
+                        txt = raw.decode('utf-8', 'replace')[:300]
                         report.fact('JAR Manifest', txt.replace('\r', '').replace('\n', ' | ')[:200])
-                    except Exception:
-                        pass
     pos = data.rfind(b'PK\x05\x06')
     if pos != -1 and pos + 22 <= len(data):
         clen = struct.unpack('<H', data[pos + 20:pos + 22])[0]

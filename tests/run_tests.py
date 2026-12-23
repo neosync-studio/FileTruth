@@ -329,6 +329,174 @@ def main():
     cp = run("--heatmap", os.path.join(tmpdir, "x.png"), os.path.join("samples", "clean.png"), os.path.join("samples", "clean.jpg"))
     check(cp.returncode == 3 and "单张图片" in cp.stderr.decode("utf-8", "replace"), "CLI --heatmap 多文件 -> rc 3", f"rc={cp.returncode} err={cp.stderr[:200]!r}")
 
+    print("== 安全与健壮性对抗用例 ==")
+    import csv as _csv
+    import io as _io
+    import struct as _struct
+    import zipfile as _zipfile
+    import zlib as _zlib
+    from filetruth.model import Report as _Report
+    from filetruth import archive_check as _arch
+    # 1. PE 内嵌 %PDF- 字符串不应劫持格式判定
+    pe_src = os.path.join(SAMPLES, "mini.exe" if os.path.exists(os.path.join(SAMPLES, "mini.exe")) else "signed.exe")
+    with open(pe_src, "rb") as f:
+        _raw = bytearray(f.read())
+    _off = _struct.unpack("<I", bytes(_raw[0x3c:0x40]))[0]
+    _pos = 2 if _off > 32 else max(2, _off + 24)
+    _raw[_pos:_pos + 8] = b"%PDF-1.7"
+    _poly = os.path.join(tmpdir, "poly.pdf")
+    with open(_poly, "wb") as f:
+        f.write(_raw)
+    _prep = analyze_file(_poly)
+    check(_prep.kind == "pe" and _prep.verdict == "danger" and any("扩展名与实际内容不符" in x.title for x in _prep.findings),
+          "PE 内嵌 %PDF- 字符串不被误判为 PDF", f"kind={_prep.kind} verdict={_prep.verdict} titles={titles(_prep)}")
+    # 2. CSV 公式注入前缀
+    _csvp = os.path.join(tmpdir, "formula.csv")
+    _frep = _Report(path="=1+1@SUM(A1).txt")
+    _frep.add("ok", "ok")
+    batch.export_csv([_frep], _csvp)
+    with open(_csvp, encoding="utf-8-sig") as f:
+        _rows = list(_csv.reader(f))
+    check(len(_rows) >= 2 and _rows[1][0].startswith("'=") and _rows[1][1].startswith("'"),
+          "CSV 导出对公式起始字符加单引号前缀", str(_rows[1][:2]) if len(_rows) > 1 else "no rows")
+    # 3. 输出路径不得覆盖输入文件
+    _self_img = os.path.join(tmpdir, "self_heat.png")
+    shutil.copyfile(os.path.join(SAMPLES, "clean.png"), _self_img)
+    with open(_self_img, "rb") as f:
+        _before_img = f.read()
+    cp = run("--heatmap", _self_img, _self_img)
+    with open(_self_img, "rb") as f:
+        _after_img = f.read()
+    check(cp.returncode == 3 and _before_img == _after_img, "CLI --heatmap 拒绝覆盖输入图片", f"rc={cp.returncode} err={cp.stderr.decode('utf-8','replace')[:200]!r}")
+    _self_txt = os.path.join(tmpdir, "self_report.txt")
+    with open(_self_txt, "w", encoding="utf-8") as f:
+        f.write("original content\n")
+    cp = run("--html", _self_txt, _self_txt)
+    with open(_self_txt, encoding="utf-8") as f:
+        _after_txt = f.read()
+    check(cp.returncode == 3 and _after_txt == "original content\n", "CLI --html 拒绝覆盖输入文件", f"rc={cp.returncode} err={cp.stderr.decode('utf-8','replace')[:200]!r}")
+    cp = run("--csv", _self_txt, _self_txt)
+    with open(_self_txt, encoding="utf-8") as f:
+        _after_txt2 = f.read()
+    check(cp.returncode == 3 and _after_txt2 == "original content\n", "CLI --csv 拒绝覆盖输入文件", f"rc={cp.returncode} err={cp.stderr.decode('utf-8','replace')[:200]!r}")
+    # 4. PNG zTXt 解压炸弹限制
+    from PIL import Image as _TImage
+    _buf = _io.BytesIO()
+    _TImage.new("RGB", (4, 4), (200, 200, 200)).save(_buf, "PNG")
+    _base_png = _buf.getvalue()
+    _zpayload = b"Comment\x00\x00" + _zlib.compress(b"A" * (4 * 1024 * 1024))
+    _zchunk = _struct.pack(">I", len(_zpayload)) + b"zTXt" + _zpayload + _struct.pack(">I", _zlib.crc32(b"zTXt" + _zpayload) & 0xFFFFFFFF)
+    _bombp = os.path.join(tmpdir, "ztxt_bomb.png")
+    with open(_bombp, "wb") as f:
+        f.write(_base_png[:-12] + _zchunk + _base_png[-12:])
+    _bprep = analyze_file(_bombp)
+    check(any("PNG 文本块体积过大，已跳过" in x.title for x in _bprep.findings),
+          "PNG zTXt 解压炸弹被限制并提示跳过", f"verdict={_bprep.verdict} titles={titles(_bprep)}")
+    # 5. ZIP 高压缩比跳过全量 CRC 校验
+    _zb = os.path.join(tmpdir, "bomb.zip")
+    with _zipfile.ZipFile(_zb, "w", _zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("zeros.bin", b"\x00" * (60 * 1024 * 1024))
+    _zrep = analyze_file(_zb)
+    check(_zrep.verdict == "warn" and any("压缩炸弹" in x.title for x in _zrep.findings)
+          and any("已跳过全量 CRC 校验" in x.title for x in _zrep.findings),
+          "ZIP 高压缩比被识别并跳过全量 CRC 校验", f"verdict={_zrep.verdict} titles={titles(_zrep)}")
+    # 6. 大文件场景下 ZIP 通过路径读取而非只看 400MB 前缀
+    _zp = os.path.join(tmpdir, "normal.zip")
+    with _zipfile.ZipFile(_zp, "w", _zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("a.bin", os.urandom(4096))
+    with open(_zp, "rb") as f:
+        _zdata = f.read()
+    _zrep2 = _Report(path=_zp)
+    _arch.analyze_zip(_zrep2, _zp, _zdata[:len(_zdata) // 2], "zip")
+    check(_zrep2.verdict == "clean" and not any("结构损坏" in x.title for x in _zrep2.findings),
+          "ZIP 读取使用完整文件路径，不被截断前缀误报损坏", f"verdict={_zrep2.verdict} titles={titles(_zrep2)}")
+    # 7. Office 成员有限读取
+    _zdoc = os.path.join(tmpdir, "big_rels.docx")
+    with _zipfile.ZipFile(_zdoc, "w", _zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        zf.writestr("_rels/.rels", "A" * (5 * 1024 * 1024))
+        zf.writestr("word/document.xml", "<w:document/>")
+    _drep = analyze_file(_zdoc)
+    check(any("压缩包内部分条目过大，已跳过读取" in x.title for x in _drep.findings),
+          "Office 压缩包超大成员被有限读取跳过", f"verdict={_drep.verdict} titles={titles(_drep)}")
+    # 8. PDF 重复 stream 关键字不应触发平方级耗时
+    import time as _time
+    _pdfp = os.path.join(tmpdir, "streams.pdf")
+    with open(_pdfp, "wb") as f:
+        f.write(b"%PDF-1.7\n" + b"stream\n" * 50000 + b"%%EOF")
+    _t0 = _time.time()
+    _prep2 = analyze_file(_pdfp)
+    _pdf_dt = _time.time() - _t0
+    check(_prep2.kind == "pdf" and _pdf_dt < 3.0, "PDF 重复 stream 关键字保持线性耗时", f"kind={_prep2.kind} dt={_pdf_dt:.2f}s")
+    # 9. MP4 海量极小 box 限制
+    _mp4p = os.path.join(tmpdir, "many_boxes.mp4")
+    with open(_mp4p, "wb") as f:
+        f.write(b"\x00\x00\x00\x10ftypisom\x00\x00\x00\x00" + b"\x00\x00\x00\x08free" * 600000)
+    _t0 = _time.time()
+    _mrep = analyze_file(_mp4p)
+    _mp4_dt = _time.time() - _t0
+    check(any("MP4 盒数量过多，仅解析前一部分" in x.title for x in _mrep.findings) and _mp4_dt < 3.0,
+          "MP4 海量极小 box 被限制解析数量", f"dt={_mp4_dt:.2f}s titles={titles(_mrep)}")
+    # 10. PNG 海量数据块限制
+    _chunk = b"\x00\x00\x00\x00tEXt\x00\x00\x00\x00"
+    _many_png = os.path.join(tmpdir, "many_chunks.png")
+    with open(_many_png, "wb") as f:
+        f.write(_base_png[:-12] + _chunk * 120000 + _base_png[-12:])
+    _t0 = _time.time()
+    _pcrep = analyze_file(_many_png)
+    _png_dt = _time.time() - _t0
+    check(any("PNG 数据块数量过多，已跳过后续部分" in x.title for x in _pcrep.findings) and _png_dt < 3.0,
+          "PNG 海量数据块被限制解析数量", f"dt={_png_dt:.2f}s titles={titles(_pcrep)}")
+    # 11. JPEG 海量微小段限制
+    _many_jpg = os.path.join(tmpdir, "many_segs.jpg")
+    with open(_many_jpg, "wb") as f:
+        f.write(b"\xff\xd8" + b"\xff\xe1\x00\x02" * 30000 + b"\xff\xd9")
+    _t0 = _time.time()
+    _jrep = analyze_file(_many_jpg)
+    _jpg_dt = _time.time() - _t0
+    check(any("JPEG 段数量过多，仅解析前一部分" in x.title for x in _jrep.findings) and _jpg_dt < 3.0,
+          "JPEG 海量微小段被限制解析数量", f"dt={_jpg_dt:.2f}s titles={titles(_jrep)}")
+    # 11c. MP3 ID3v2 海量帧限制
+    _id3body = (b"TIT2" + _struct.pack(">I", 1) + b"\x00\x00A") * 10000
+    _id3size = len(_id3body)
+    _id3ss = bytes([(_id3size >> 21) & 0x7F, (_id3size >> 14) & 0x7F, (_id3size >> 7) & 0x7F, _id3size & 0x7F])
+    _id3p = os.path.join(tmpdir, "many_frames.mp3")
+    with open(_id3p, "wb") as f:
+        f.write(b"ID3\x03\x00\x00" + _id3ss + _id3body + b"\xff\xfb\x90\x00" + b"\x00" * 512)
+    _t0 = _time.time()
+    _id3rep = analyze_file(_id3p)
+    _id3_dt = _time.time() - _t0
+    check(_id3rep.kind == "mp3" and any("ID3v2 标签帧数量过多，仅解析前一部分" in x.title for x in _id3rep.findings) and _id3_dt < 3.0,
+          "MP3 ID3v2 海量标签帧被限制解析", f"dt={_id3_dt:.2f}s titles={titles(_id3rep)}")
+    # 11b. MP4 前置 free box 不应绕过容器检测
+    with open(os.path.join(SAMPLES, "video_edited.mp4"), "rb") as f:
+        _vdata = f.read()
+    _wrap_mp4 = os.path.join(tmpdir, "wrapped_free.mp4")
+    with open(_wrap_mp4, "wb") as f:
+        f.write(b"\x00\x00\x00\x08free" + _vdata)
+    _wrep = analyze_file(_wrap_mp4)
+    check(_wrep.kind == "mp4" and _wrep.verdict == "warn" and "时间倒挂" in titles(_wrep),
+          "MP4 前置 free box 仍能识别并检测", f"kind={_wrep.kind} verdict={_wrep.verdict} titles={titles(_wrep)}")
+    # 12. 符号链接输出不得绕过覆盖保护
+    _orig_sl = os.path.join(tmpdir, "orig_sl.png")
+    _link_sl = os.path.join(tmpdir, "out_sl.png")
+    shutil.copyfile(os.path.join(SAMPLES, "clean.png"), _orig_sl)
+    with open(_orig_sl, "rb") as f:
+        _before_sl = f.read()
+    _has_sl = False
+    try:
+        os.symlink(_orig_sl, _link_sl)
+        _has_sl = True
+    except Exception:
+        pass
+    if _has_sl:
+        cp = run("--heatmap", _link_sl, _orig_sl)
+        with open(_orig_sl, "rb") as f:
+            _after_sl = f.read()
+        check(cp.returncode == 3 and _before_sl == _after_sl, "CLI 符号链接输出不能覆盖输入图片", f"rc={cp.returncode}")
+    else:
+        check(True, "当前环境不支持符号链接，跳过符号链接覆盖检查")
+
     print("== 文件夹 A/B 对比用例 ==")
     from filetruth import tree_compare
     import time as _time
