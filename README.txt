@@ -1,4 +1,4 @@
-FileTruth 文件真伪检测工具 0.3.0（预览版）
+FileTruth 文件真伪检测工具 0.3.1（预览版）
 ================================================
 提示：英文说明见 README.md。
 
@@ -8,6 +8,8 @@ FileTruth 文件真伪检测工具 0.3.0（预览版）
 并列出每一项判断依据。支持批量拖入多个文件、扫描整个文件夹、核对哈希清单、导出报告。
 0.3.0 新增：截图鉴伪线索与热力图、剪贴板粘贴截图、文件夹 A/B 对比、本地 SQLite 文件历史台账、
 MP4/MOV/MP3 容器与标签取证。
+0.3.1 修复哈希清单解析：支持 GNU --tag / BSD 括号前带空格的格式、UTF-8 BOM 清单、
+Windows PowerShell 5.1 重定向生成的 UTF-16 LE 清单；清单解析到 0 条有效条目时明确报错并返回退出码 3，不再静默通过。
 
 二、怎么用
 界面语言支持 English（默认）、简体中文、日本語。
@@ -54,7 +56,7 @@ Windows 为 %USERPROFILE%\.filetruth\config.json，Linux / macOS 为 ~/.filetrut
   0  未见明显篡改痕迹（或清单核对全部一致）
   1  存在可疑痕迹
   2  高风险（疑似篡改或伪装），或哈希不一致 / 比对不一致 / 清单有不一致或缺失
-  3  用法错误或文件无法读取
+  3  用法错误或文件无法读取，或哈希清单没有可识别的条目
 
 三、能检测什么
 1. 图片（JPG / PNG / GIF / BMP / WebP / TIFF）
@@ -107,7 +109,9 @@ Windows 为 %USERPROFILE%\.filetruth\config.json，Linux / macOS 为 ~/.filetrut
    · 递归扫描文件夹（自动跳过 .venv、.git、__pycache__、node_modules 等目录），
      用 4 个后台线程并行分析
    · 哈希清单核对：支持 sha256sum 格式（SHA256SUMS.txt，含二进制 * 标记）、
-     BSD 格式 SHA256(文件名) = 哈希、PowerShell Get-FileHash 的表格与列表文本格式
+     GNU --tag / BSD 格式 SHA256 (文件名) = 哈希（算法与括号间空格可选）、PowerShell Get-FileHash 的表格与列表文本格式
+   · 清单编码：UTF-8（带或不带 BOM）、带 BOM 的 UTF-16 LE / BE（含 Windows PowerShell 5.1 用 > 重定向生成的清单）、带 BOM 的 UTF-32
+   · 清单中解析不到任何有效条目时明确报错（退出码 3），不再静默通过
    · 报告导出：HTML（汇总统计 + 可展开的逐文件检测明细）与 CSV（UTF-8 带 BOM，Excel 可直接打开）
 
 8. 截图鉴伪线索与热力图（JPEG / PNG / WebP / BMP）
@@ -206,4 +210,4 @@ HKEY_CURRENT_USER\Software\Classes\Directory\shell\FileTruth，关闭时删除�
 八、重新跑测试
   .venv\Scripts\python.exe tests\make_samples.py
   .venv\Scripts\python.exe tests\run_tests.py
-最近一次结果：Windows 本地 141 passed, 0 failed；云主机 Linux 143 passed, 0 failed。
+最近一次结果：Windows 本地 147 passed, 0 failed；云主机 Linux 149 passed, 0 failed。

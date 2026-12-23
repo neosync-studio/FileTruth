@@ -1,10 +1,11 @@
-FileTruth File Authenticity Check Tool 0.3.0 (preview)
+FileTruth File Authenticity Check Tool 0.3.1 (preview)
 
 1. What is this
 A fully local file authenticity inspection tool. It does not upload any file and does not use the network.
 Drop in a file or choose one and it returns a verdict within seconds: No obvious signs of tampering / Suspicious traces found / High risk, together with every piece of evidence behind the verdict.
 It supports dragging in multiple files, scanning whole folders, verifying hash manifests, and exporting reports.
 Version 0.3.0 adds screenshot authenticity clues with a heatmap and clipboard paste, folder A/B comparison, a local SQLite file history ledger, and MP4/MOV/MP3 container forensics.
+Version 0.3.1 fixes hash manifest parsing: GNU --tag / BSD lines with a space before the parenthesis, UTF-8 BOM and UTF-16 (PowerShell 5.1 redirection) manifests, and an explicit error with exit code 3 when no entry can be parsed.
 
 Supported languages: English (default), Simplified Chinese, Japanese.
 On the very first GUI launch, FileTruth asks you to choose one of the three languages and remembers the choice.
@@ -49,7 +50,7 @@ Exit codes:
   0  No obvious signs of tampering (or every manifest entry is OK)
   1  Suspicious traces found
   2  High risk (likely tampered or disguised), or hash mismatch / file mismatch / manifest has mismatches or missing entries
-  3  Usage error or a file could not be read
+  3  Usage error or a file could not be read, or the manifest has no recognizable entries
 
 3. What it can detect
 3.1 Images (JPG / PNG / GIF / BMP / WebP / TIFF)
@@ -98,7 +99,9 @@ Exit codes:
 
 3.7 Batch scanning and manifests
   · Recursive folder scan that skips .venv, .git, __pycache__, node_modules and similar directories, with 4 background worker threads
-  · Hash manifest verification: sha256sum format (SHA256SUMS.txt, including the binary * marker), BSD format SHA256(filename) = hash, and PowerShell Get-FileHash table and list text formats
+  · Hash manifest verification: sha256sum format (SHA256SUMS.txt, including the binary * marker), GNU --tag / BSD format SHA256 (filename) = hash (space before the parenthesis optional), and PowerShell Get-FileHash table and list text formats
+  · Manifest encodings: UTF-8 (with or without BOM), UTF-16 LE / BE with BOM (including Windows PowerShell 5.1 > redirection), and UTF-32 with BOM
+  · A manifest with no recognizable entries is reported as an error (exit code 3) instead of silently passing
   · Report export: HTML (summary chips plus expandable per-file details) and CSV (UTF-8 with BOM, opens directly in Excel)
 
 3.8 Screenshot authenticity clues and heatmap (JPEG / PNG / WebP / BMP)
@@ -190,4 +193,4 @@ It needs no administrator rights and does not affect other users. It stays disab
 On Linux cloud (system Python 3.10 with pillow and tkinterdnd2 in .pylibs310, under xvfb):
   PYTHONPATH=.pylibs310 xvfb-run -a /usr/bin/python3 tests/run_tests.py
 
-Last results: Windows local 141 passed, 0 failed; Linux cloud 143 passed, 0 failed.
+Last results: Windows local 147 passed, 0 failed; Linux cloud 149 passed, 0 failed.

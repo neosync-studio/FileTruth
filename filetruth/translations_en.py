@@ -96,6 +96,7 @@ EN = {
     '资源管理器右键菜单: 未开启': 'Explorer context menu: disabled',
     '操作失败: ': 'Operation failed: ',
     '读取哈希清单失败: ': 'Failed to read hash manifest: ',
+    '清单中没有可识别的哈希条目': 'No recognizable hash entries in the manifest',
     '  共 ': '  entries: ',
     '        期望: ': '        expected: ',
     '        实际: ': '        actual: ',

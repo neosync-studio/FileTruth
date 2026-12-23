@@ -68,13 +68,26 @@ def scan_paths(paths, recursive=True, workers=4, progress=None):
                     pass
     return results
 
+def _read_manifest_text(path):
+    with open(path, 'rb') as f:
+        raw = f.read()
+    if raw.startswith((b'\xff\xfe\x00\x00', b'\x00\x00\xfe\xff')):
+        text = raw.decode('utf-32', errors='replace')
+    elif raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        text = raw.decode('utf-16', errors='replace')
+    elif raw.startswith(b'\xef\xbb\xbf'):
+        text = raw.decode('utf-8-sig', errors='replace')
+    else:
+        text = raw.decode('utf-8', errors='replace')
+    return text.lstrip('\ufeff')
+
 def load_manifest(path):
     entries = []
-    with open(path, 'r', encoding='utf-8', errors='replace') as f:
-        lines = f.readlines()
+    text = _read_manifest_text(path)
+    lines = text.splitlines()
     i = 0
     while i < len(lines):
-        s = lines[i].strip()
+        s = lines[i].strip().lstrip('\ufeff').strip()
         i += 1
         if not s or s.startswith('#'):
             continue
@@ -82,7 +95,7 @@ def load_manifest(path):
         if m:
             entries.append((m.group(1).lower(), m.group(2).strip()))
             continue
-        m = re.match('^(?:SHA256|SHA1|MD5)\\((.+)\\)\\s*=\\s*([0-9a-fA-F]+)$', s, re.I)
+        m = re.match('^(?:SHA256|SHA1|MD5)\\s*\\((.+)\\)\\s*=\\s*([0-9a-fA-F]+)\\s*$', s, re.I)
         if m:
             entries.append((m.group(2).lower(), m.group(1).strip()))
             continue
@@ -111,6 +124,8 @@ def load_manifest(path):
 
 def verify_manifest(manifest_path, base_dir=None):
     entries = load_manifest(manifest_path)
+    if not entries:
+        raise ValueError(tr('清单中没有可识别的哈希条目'))
     base = os.path.abspath(base_dir) if base_dir else os.path.dirname(os.path.abspath(manifest_path))
     results = []
     for digest, name in entries:

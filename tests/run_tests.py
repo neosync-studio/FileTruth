@@ -201,6 +201,35 @@ def main():
     res = batch.verify_manifest(ps_manifest)
     check(res["summary"]["ok"] == 2, "PowerShell Get-FileHash 文本格式清单可解析", str(res["summary"]))
 
+    tag_manifest = os.path.join(tmpdir, "gnu_tag_manifest.txt")
+    with open(tag_manifest, "w", encoding="utf-8") as f:
+        f.write(f"SHA256 (a.png) = {sha_a}\nSHA256(sub/b.txt) = {sha_b}\n")
+    res = batch.verify_manifest(tag_manifest)
+    check(res["summary"]["ok"] == 2, "GNU --tag / BSD 带空格格式清单可解析", str(res["summary"]))
+
+    bom_manifest = os.path.join(tmpdir, "utf8_bom_manifest.txt")
+    with open(bom_manifest, "wb") as f:
+        f.write(b"\xef\xbb\xbf" + f"{sha_a}  a.png\n{sha_b}  sub/b.txt\n".encode("utf-8"))
+    res = batch.verify_manifest(bom_manifest)
+    check(res["summary"]["ok"] == 2, "UTF-8 BOM 清单第一条不被丢弃", str(res["summary"]))
+
+    utf16_manifest = os.path.join(tmpdir, "utf16le_manifest.txt")
+    ps_text = f"Algorithm : SHA256\nHash      : {sha_a.upper()}\nPath      : a.png\n\nSHA256          {sha_b}  sub/b.txt\n"
+    with open(utf16_manifest, "wb") as f:
+        f.write(b"\xff\xfe" + ps_text.encode("utf-16-le"))
+    res = batch.verify_manifest(utf16_manifest)
+    check(res["summary"]["ok"] == 2, "UTF-16 LE（PowerShell 5.1 重定向）清单可解析", str(res["summary"]))
+
+    empty_manifest = os.path.join(tmpdir, "empty_manifest.txt")
+    with open(empty_manifest, "w", encoding="utf-8") as f:
+        f.write("# only comments\n\nnot a hash line\n")
+    empty_raised = False
+    try:
+        batch.verify_manifest(empty_manifest)
+    except ValueError as e:
+        empty_raised = "没有可识别" in str(e)
+    check(empty_raised, "清单解析到 0 条时报错而不是静默通过")
+
     scandir = os.path.join(tmpdir, "scandir")
     os.makedirs(os.path.join(scandir, "inner"))
     shutil.copyfile(os.path.join(SAMPLES, "clean.png"), os.path.join(scandir, "one.png"))
@@ -282,6 +311,10 @@ def main():
     check(cp.returncode == 0 and "一致 2" in cp.stdout.decode("utf-8", "replace"), "CLI --verify 清单一致 -> rc 0", f"rc={cp.returncode} out={cp.stdout[:300]!r}")
     cp = run("--verify", bad_manifest)
     check(cp.returncode == 2 and "不一致 1" in cp.stdout.decode("utf-8", "replace") and "缺失 1" in cp.stdout.decode("utf-8", "replace"), "CLI --verify 有异常 -> rc 2", f"rc={cp.returncode} out={cp.stdout[:300]!r}")
+    cp = run("--verify", tag_manifest)
+    check(cp.returncode == 0 and "一致 2" in cp.stdout.decode("utf-8", "replace"), "CLI --verify GNU --tag 清单 -> rc 0", f"rc={cp.returncode} out={cp.stdout[:300]!r}")
+    cp = run("--verify", empty_manifest)
+    check(cp.returncode == 3 and "没有可识别" in cp.stderr.decode("utf-8", "replace"), "CLI --verify 空清单 -> rc 3 并报错", f"rc={cp.returncode} err={cp.stderr[:300]!r}")
 
     cp = run("--context-menu", "status")
     check(cp.returncode == 0, "CLI --context-menu status 可调用", f"rc={cp.returncode} err={cp.stderr[:200]!r}")
