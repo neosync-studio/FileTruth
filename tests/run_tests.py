@@ -496,6 +496,25 @@ def main():
         check(cp.returncode == 3 and _before_sl == _after_sl, "CLI 符号链接输出不能覆盖输入图片", f"rc={cp.returncode}")
     else:
         check(True, "当前环境不支持符号链接，跳过符号链接覆盖检查")
+    # 13. 硬链接输出同样不得覆盖输入文件
+    _orig_hl = os.path.join(tmpdir, "orig_hl.png")
+    _link_hl = os.path.join(tmpdir, "out_hl.png")
+    shutil.copyfile(os.path.join(SAMPLES, "clean.png"), _orig_hl)
+    with open(_orig_hl, "rb") as f:
+        _before_hl = f.read()
+    _has_hl = False
+    try:
+        os.link(_orig_hl, _link_hl)
+        _has_hl = True
+    except Exception:
+        pass
+    if _has_hl:
+        cp = run("--heatmap", _link_hl, _orig_hl)
+        with open(_orig_hl, "rb") as f:
+            _after_hl = f.read()
+        check(cp.returncode == 3 and _before_hl == _after_hl, "CLI 硬链接输出不能覆盖输入图片", f"rc={cp.returncode}")
+    else:
+        check(True, "当前环境不支持硬链接，跳过硬链接覆盖检查")
 
     print("== 文件夹 A/B 对比用例 ==")
     from filetruth import tree_compare

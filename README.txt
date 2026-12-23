@@ -1,4 +1,4 @@
-FileTruth 文件真伪检测工具 0.3.2（预览版）
+FileTruth 文件真伪检测工具 0.3.3（预览版）
 ================================================
 提示：英文说明见 README.md。
 
@@ -11,6 +11,7 @@ MP4/MOV/MP3 容器与标签取证。
 0.3.1 修复哈希清单解析：支持 GNU --tag / BSD 括号前带空格的格式、UTF-8 BOM 清单、
 Windows PowerShell 5.1 重定向生成的 UTF-16 LE 清单；清单解析到 0 条有效条目时明确报错并返回退出码 3，不再静默通过。
 0.3.2 加强对抗输入与导出安全：修复 PE 文件内嵌 %PDF- 字符串被误判为 PDF 的问题；修复 MP4 前置 free box 导致检测被绕过的问题；将 PDF 流剥离改为线性耗时；限制 PNG zTXt、ZIP 成员、MP4 盒、JPEG 段与 ID3v2 帧的解压/内存放大；对 CSV 中以公式字符开头的单元格加单引号前缀；CLI 与 GUI 导出拒绝覆盖输入文件（包括通过符号链接指向输入文件）。
+0.3.3 修复硬链接绕过：输出路径如果是指向输入文件的硬链接，CLI 与 GUI 导出同样拒绝写入。
 
 二、怎么用
 界面语言支持 English（默认）、简体中文、日本語。
@@ -174,7 +175,7 @@ Windows 为 %USERPROFILE%\.filetruth\config.json，Linux / macOS 为 ~/.filetrut
    超过 400 MB 的 ZIP 按文件路径打开以读取完整中央目录，末尾附加数据检查仍只使用前 400 MB；
    超过 6400 万像素的图片跳过完整解码与热力图生成，热力图输入文件上限 400 MB；
    CSV 导出对以 = + - @ 制表符或回车开头的单元格加单引号前缀；
-   CLI 与 GUI 导出拒绝覆盖任何输入文件（包括符号链接指向输入文件），CLI 返回退出码 3 且原文件保持不变。
+   CLI 与 GUI 导出拒绝覆盖任何输入文件（包括符号链接或硬链接指向输入文件），CLI 返回退出码 3 且原文件保持不变。
 
 六、右键菜单开关说明
 默认关闭，不会自动修改系统。
@@ -222,4 +223,4 @@ HKEY_CURRENT_USER\Software\Classes\Directory\shell\FileTruth，关闭时删除�
 八、重新跑测试
   .venv\Scripts\python.exe tests\make_samples.py
   .venv\Scripts\python.exe tests\run_tests.py
-最近一次结果：Windows 本地 163 passed, 0 failed；云主机 Linux 165 passed, 0 failed。
+最近一次结果：Windows 本地 164 passed, 0 failed；云主机 Linux 166 passed, 0 failed。

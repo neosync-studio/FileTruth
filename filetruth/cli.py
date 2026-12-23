@@ -67,6 +67,14 @@ def _do_verify(manifest, base):
 def _norm_path(path):
     return os.path.normcase(os.path.realpath(path))
 
+def _same_target(a, b):
+    if _norm_path(a) == _norm_path(b):
+        return True
+    try:
+        return os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)
+    except OSError:
+        return False
+
 def _do_compare_tree(args):
     try:
         res = compare_trees(args.compare_tree[0], args.compare_tree[1])
@@ -74,11 +82,10 @@ def _do_compare_tree(args):
         print(tr('文件夹对比失败: ') + f'{e}', file=sys.stderr)
         return 3
     if args.tree_html:
-        out_norm = _norm_path(args.tree_html)
         for e in res['entries']:
             for key in ('path_a', 'path_b'):
                 p = e.get(key)
-                if p and _norm_path(p) == out_norm:
+                if p and _same_target(args.tree_html, p):
                     print(tr('输出路径不能与输入文件相同，请换一个文件名'), file=sys.stderr)
                     return 3
         try:
@@ -157,11 +164,11 @@ def main(argv=None):
         else:
             print(tr('路径不存在: ') + f'{path}', file=sys.stderr)
             code = 3
-    input_norms = {_norm_path(p) for p in targets}
+    input_paths = list(targets)
     if args.compare and os.path.isfile(args.compare):
-        input_norms.add(_norm_path(args.compare))
+        input_paths.append(args.compare)
     for out_path in (args.html, args.csv, args.heatmap):
-        if out_path and _norm_path(out_path) in input_norms:
+        if out_path and any(_same_target(out_path, p) for p in input_paths):
             print(tr('输出路径不能与输入文件相同，请换一个文件名'), file=sys.stderr)
             return 3
     outputs = []

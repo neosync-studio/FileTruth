@@ -1,4 +1,4 @@
-FileTruth File Authenticity Check Tool 0.3.2 (preview)
+FileTruth File Authenticity Check Tool 0.3.3 (preview)
 
 1. What is this
 A fully local file authenticity inspection tool. It does not upload any file and does not use the network.
@@ -7,6 +7,7 @@ It supports dragging in multiple files, scanning whole folders, verifying hash m
 Version 0.3.0 adds screenshot authenticity clues with a heatmap and clipboard paste, folder A/B comparison, a local SQLite file history ledger, and MP4/MOV/MP3 container forensics.
 Version 0.3.1 fixes hash manifest parsing: GNU --tag / BSD lines with a space before the parenthesis, UTF-8 BOM and UTF-16 (PowerShell 5.1 redirection) manifests, and an explicit error with exit code 3 when no entry can be parsed.
 Version 0.3.2 hardens adversarial input handling and export safety: PE files containing a %PDF- string are no longer misclassified; MP4 files with a leading free box are still detected; PDF stream stripping is linear-time; decompression and memory bombs in PNG zTXt, ZIP members, MP4 boxes, JPEG segments and ID3v2 frames are bounded; CSV cells starting with formula characters are neutralized; and CLI/GUI exports refuse to overwrite input files, including symbolic links.
+Version 0.3.3 closes a hard-link bypass: output paths that are hard links to an input file are also rejected by CLI and GUI exports.
 
 Supported languages: English (default), Simplified Chinese, Japanese.
 On the very first GUI launch, FileTruth asks you to choose one of the three languages and remembers the choice.
@@ -142,7 +143,7 @@ Exit codes:
 6. JPEG quality estimates come from quantization tables; a non-standard table is not proof of a problem because cameras, phones and several applications use their own tables. EXIF thumbnail differences and quantization table differences are suspicious clues only, and cropping or light retouching can also trigger them.
 7. RAR / 7z internal listings are not parsed, legacy doc/xls author properties are not parsed, and there is no single-file exe packaging.
 8. The screenshot heatmap and JPEG consistency scan use lightweight local heuristics (high-frequency residuals plus JPEG recompression error); they do not run heavy AI/ML segmentation models and cannot prove that a specific region was edited. MP4/MOV/MP3 inspection is container and tag level; it does not decode every media frame. Folder comparison matches relative paths only, so renamed files appear as one deletion plus one addition. History snapshots store the latest facts in the language used when recorded; switching languages between snapshots may affect fact-label comparison.
-9. Adversarial input limits and export safety (0.3.2): PDF stream stripping is linear-time and metadata literals are capped at 64 KB each; PNG text chunks are capped at 1 MB per chunk and 2 MB total with at most 100000 PNG chunks; JPEG parsing is capped at 20000 segments and 32 MB of segment payload; MP4 box parsing is capped at 50000 boxes per container; ID3v2 parsing is capped at 5000 frames; ZIP full CRC verification is skipped (with warning or info) when an archive expands beyond 256 MB or exceeds 50 MB with a compression ratio above 100, and Office XML / JAR manifest member reads are capped at 4 MB each. ZIP archives larger than 400 MB are opened from the file path so their central directory is read completely, while trailing-data checks still use only the first 400 MB. Full image decoding and heatmaps are skipped above 64 million pixels, and heatmap files are capped at 400 MB. CSV export prefixes cells starting with = + - @ tab or carriage return with a single quote; CLI and GUI exports refuse to overwrite input files, including through symbolic links (CLI returns exit code 3).
+9. Adversarial input limits and export safety (0.3.2): PDF stream stripping is linear-time and metadata literals are capped at 64 KB each; PNG text chunks are capped at 1 MB per chunk and 2 MB total with at most 100000 PNG chunks; JPEG parsing is capped at 20000 segments and 32 MB of segment payload; MP4 box parsing is capped at 50000 boxes per container; ID3v2 parsing is capped at 5000 frames; ZIP full CRC verification is skipped (with warning or info) when an archive expands beyond 256 MB or exceeds 50 MB with a compression ratio above 100, and Office XML / JAR manifest member reads are capped at 4 MB each. ZIP archives larger than 400 MB are opened from the file path so their central directory is read completely, while trailing-data checks still use only the first 400 MB. Full image decoding and heatmaps are skipped above 64 million pixels, and heatmap files are capped at 400 MB. CSV export prefixes cells starting with = + - @ tab or carriage return with a single quote; CLI and GUI exports refuse to overwrite input files, including through symbolic links or hard links (CLI returns exit code 3).
 
 6. Context menu switch
 Off by default; it never modifies the system automatically.
@@ -195,4 +196,4 @@ It needs no administrator rights and does not affect other users. It stays disab
 On Linux cloud (system Python 3.10 with pillow and tkinterdnd2 in .pylibs310, under xvfb):
   PYTHONPATH=.pylibs310 xvfb-run -a /usr/bin/python3 tests/run_tests.py
 
-Last results: Windows local 163 passed, 0 failed; Linux cloud 165 passed, 0 failed.
+Last results: Windows local 164 passed, 0 failed; Linux cloud 166 passed, 0 failed.

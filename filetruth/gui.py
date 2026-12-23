@@ -27,6 +27,14 @@ MANIFEST_LABEL = {'ok': tr('一致'), 'mismatch': tr('不一致'), 'missing': tr
 def _norm_path(path):
     return os.path.normcase(os.path.realpath(path))
 
+def _same_target(a, b):
+    if _norm_path(a) == _norm_path(b):
+        return True
+    try:
+        return os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)
+    except OSError:
+        return False
+
 class App:
 
     def __init__(self, root):
@@ -251,7 +259,7 @@ class App:
             if not dst:
                 return
             try:
-                if _norm_path(dst) == _norm_path(path):
+                if _same_target(dst, path):
                     messagebox.showerror(tr('保存失败'), tr('输出路径不能与输入文件相同，请换一个文件名'))
                     return
                 shutil.copyfile(out, dst)
@@ -284,9 +292,8 @@ class App:
             if not dst:
                 return
             try:
-                out_norm = _norm_path(dst)
-                blocked = {_norm_path(e[k]) for e in res['entries'] for k in ('path_a', 'path_b') if e.get(k)}
-                if out_norm in blocked:
+                blocked = any(_same_target(dst, e[k]) for e in res['entries'] for k in ('path_a', 'path_b') if e.get(k))
+                if blocked:
                     messagebox.showerror(tr('保存失败'), tr('输出路径不能与输入文件相同，请换一个文件名'))
                     return
                 export_tree_compare_html(res, dst)
@@ -552,7 +559,7 @@ class App:
         if not out:
             return
         try:
-            if _norm_path(out) in {_norm_path(p) for p in self.reports}:
+            if any(_same_target(out, p) for p in self.reports):
                 messagebox.showerror(tr('导出失败'), tr('输出路径不能与输入文件相同，请换一个文件名'))
                 return
             if out.lower().endswith('.csv'):
