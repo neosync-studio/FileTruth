@@ -1,0 +1,229 @@
+from .i18n import tr
+
+import argparse
+import json
+import os
+import sys
+from .batch import collect_files, export_csv, export_html, verify_manifest
+from .engine import analyze_file, compare_files, compare_with_hash, report_to_dict
+from .report_text import render_compare, render_text
+from .history import diff_latest, list_scans, record_scan, render_diff, render_scans
+from .tree_compare import compare_trees, export_tree_compare_html, render_tree_compare
+STATUS_LABEL = {'ok': tr('一致'), 'mismatch': tr('不一致'), 'missing': tr('缺失'), 'bad_format': tr('哈希格式错误')}
+
+def build_parser():
+    p = argparse.ArgumentParser(prog='filetruth', description=tr('文件真伪检测：判断文件是否被篡改、伪装或二次编辑'))
+    p.add_argument('files', nargs='*', help=tr('待检测的文件或文件夹（文件夹会递归扫描）'))
+    p.add_argument('--json', action='store_true', help=tr('以 JSON 输出'))
+    p.add_argument('--expect', metavar='HASH', help=tr('与期望的 MD5/SHA1/SHA256 比对（仅单文件时有效）'))
+    p.add_argument('--compare', metavar='FILE', help=tr('与另一个文件逐字节比对（仅单文件时有效）'))
+    p.add_argument('--html', metavar='FILE', help=tr('把本次结果导出为 HTML 报告'))
+    p.add_argument('--csv', metavar='FILE', help=tr('把本次结果导出为 CSV 表格'))
+    p.add_argument('--verify', metavar='MANIFEST', help=tr('按哈希清单批量核对（支持 sha256sum / Get-FileHash 格式）'))
+    p.add_argument('--base', metavar='DIR', help=tr('--verify 时清单内相对路径的基准目录，默认清单所在目录'))
+    p.add_argument('--context-menu', choices=['on', 'off', 'status'], help=tr('Windows 资源管理器右键菜单开关'))
+    p.add_argument('--heatmap', metavar='OUT.png', help=tr('为单张图片生成可疑区域热力图 PNG'))
+    p.add_argument('--compare-tree', nargs=2, metavar=('DIR_A', 'DIR_B'), help=tr('对比两个文件夹（新增/删除/内容变化/仅时间变化）'))
+    p.add_argument('--tree-html', metavar='FILE', help=tr('--compare-tree 时把对比结果导出为 HTML'))
+    p.add_argument('--history', choices=['record', 'list', 'diff'], help=tr('本地文件历史台账：record 记录快照 / list 列出快照 / diff 对比最新快照'))
+    p.add_argument('--history-dir', metavar='DIR', help=tr('--history record 或 diff 使用的文件夹'))
+    return p
+
+def _do_context_menu(action):
+    from . import shellmenu
+    if not shellmenu.available():
+        print(tr('资源管理器右键菜单仅支持 Windows'))
+        return 0
+    try:
+        if action == 'status':
+            print(tr('资源管理器右键菜单: 已开启') if shellmenu.is_installed() else tr('资源管理器右键菜单: 未开启'))
+            return 0
+        if action == 'on':
+            print(shellmenu.install())
+            return 0
+        print(shellmenu.uninstall())
+        return 0
+    except Exception as e:
+        print(tr('操作失败: ') + f'{e}', file=sys.stderr)
+        return 3
+
+def _do_verify(manifest, base):
+    try:
+        res = verify_manifest(manifest, base)
+    except Exception as e:
+        print(tr('读取哈希清单失败: ') + f'{e}', file=sys.stderr)
+        return 3
+    print(tr('哈希清单: ') + f'{manifest}' + tr('  共 ') + f"{len(res['entries'])}" + tr(' 条'))
+    for e in res['entries']:
+        label = STATUS_LABEL.get(e['status'], e['status'])
+        print(f"[{label}] {e['name']}")
+        if e['status'] == 'mismatch':
+            print(tr('        期望: ') + f"{e['expected']}")
+            print(tr('        实际: ') + f"{e['actual']}")
+    s = res['summary']
+    print(tr('汇总: 一致 ') + f"{s['ok']}" + tr(' / 不一致 ') + f"{s['mismatch']}" + tr(' / 缺失 ') + f"{s['missing']}" + tr(' / 格式错误 ') + f"{s['bad_format']}")
+    return 0 if s['mismatch'] == 0 and s['missing'] == 0 and (s['bad_format'] == 0) else 2
+
+def _do_compare_tree(args):
+    try:
+        res = compare_trees(args.compare_tree[0], args.compare_tree[1])
+    except Exception as e:
+        print(tr('文件夹对比失败: ') + f'{e}', file=sys.stderr)
+        return 3
+    if args.tree_html:
+        try:
+            export_tree_compare_html(res, args.tree_html)
+            print(tr('HTML 对比报告已导出: ') + f'{args.tree_html}', file=sys.stderr)
+        except Exception as e:
+            print(tr('导出文件夹对比报告失败: ') + f'{e}', file=sys.stderr)
+            return 3
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(render_tree_compare(res))
+    return 0
+
+def _do_history(args):
+    try:
+        if args.history == 'list':
+            scans = list_scans()
+            if args.json:
+                print(json.dumps(scans, ensure_ascii=False, indent=2))
+            else:
+                print(render_scans(scans))
+            return 0
+        target = args.history_dir or (args.files[0] if args.files else '')
+        if not target:
+            print(tr('请用 --history-dir 指定文件夹'), file=sys.stderr)
+            return 3
+        if args.history == 'record':
+            info = record_scan(target)
+            if args.json:
+                print(json.dumps(info, ensure_ascii=False, indent=2))
+            else:
+                print(tr('已记录快照 #') + f"{info['id']}" + tr('：') + info['root'] + tr('（') + f"{info['file_count']}" + tr(' 个文件，') + info['ts'] + tr('）'))
+            return 0
+        res = diff_latest(target)
+        if res is None:
+            print(tr('该文件夹还没有历史快照，请先运行 --history record'), file=sys.stderr)
+            return 3
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(render_diff(res))
+        return 0
+    except Exception as e:
+        print(tr('历史台账操作失败: ') + f'{e}', file=sys.stderr)
+        return 3
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    if args.context_menu:
+        return _do_context_menu(args.context_menu)
+    if args.verify:
+        return _do_verify(args.verify, args.base)
+    if args.compare_tree:
+        return _do_compare_tree(args)
+    if args.history:
+        return _do_history(args)
+    if not args.files:
+        print(tr('用法: python -m filetruth <文件或文件夹> [--json] [--expect 哈希] [--compare 另一个文件]'))
+        print(tr('      python -m filetruth <文件夹> --html report.html --csv report.csv'))
+        print('      python -m filetruth --verify SHA256SUMS.txt')
+        print('      python -m filetruth <图片> --heatmap heatmap.png')
+        print('      python -m filetruth --compare-tree DIR_A DIR_B --tree-html tree.html')
+        print('      python -m filetruth --history record --history-dir DIR')
+        return 3
+    targets = []
+    code = 0
+    for path in args.files:
+        if os.path.isdir(path):
+            got = collect_files([path], recursive=True)
+            if not got:
+                print(tr('文件夹里没有文件: ') + f'{path}', file=sys.stderr)
+            targets.extend(got)
+        elif os.path.isfile(path):
+            targets.append(path)
+        else:
+            print(tr('路径不存在: ') + f'{path}', file=sys.stderr)
+            code = 3
+    outputs = []
+    heat_info = None
+    if args.heatmap and len(targets) != 1:
+        print(tr('热力图仅支持单张图片，请只指定一个文件'), file=sys.stderr)
+        code = 3
+    for path in targets:
+        try:
+            rep = analyze_file(path)
+        except Exception as e:
+            print(tr('分析失败 ') + f'{path}' + ': ' + f'{e}', file=sys.stderr)
+            code = 3
+            continue
+        extra = {}
+        if args.expect and len(targets) == 1:
+            lvl, title, detail = compare_with_hash(rep, args.expect)
+            extra['expect'] = {'level': lvl, 'title': title, 'detail': detail}
+            if lvl == 'danger':
+                code = max(code, 2)
+        if args.compare and len(targets) == 1:
+            other = args.compare
+            if os.path.isfile(other):
+                res = compare_files(path, other)
+                extra['compare'] = res
+                if not res['same']:
+                    code = max(code, 2)
+            else:
+                print(tr('比对文件不存在: ') + f'{other}', file=sys.stderr)
+                code = 3
+        if args.heatmap and len(targets) == 1:
+            if rep.kind not in ('jpeg', 'png', 'webp', 'bmp'):
+                print(tr('热力图仅支持 JPEG/PNG/WebP/BMP 图片'), file=sys.stderr)
+                code = 3
+            else:
+                try:
+                    from .screenshot_check import render_heatmap
+                    heat_info = render_heatmap(path, args.heatmap, kind=rep.kind)
+                    extra['heatmap'] = heat_info
+                    print(tr('热力图已保存: ') + f'{args.heatmap}', file=sys.stderr)
+                except Exception as e:
+                    print(tr('生成热力图失败: ') + f'{e}', file=sys.stderr)
+                    code = 3
+        if rep.verdict == 'danger':
+            code = max(code, 2)
+        elif rep.verdict == 'warn':
+            code = max(code, 1)
+        outputs.append((rep, extra))
+    if args.html:
+        try:
+            export_html([r for r, _ in outputs], args.html)
+            print(tr('HTML 报告已导出: ') + f'{args.html}', file=sys.stderr)
+        except Exception as e:
+            print(tr('导出 HTML 失败: ') + f'{e}', file=sys.stderr)
+            code = 3
+    if args.csv:
+        try:
+            export_csv([r for r, _ in outputs], args.csv)
+            print(tr('CSV 表格已导出: ') + f'{args.csv}', file=sys.stderr)
+        except Exception as e:
+            print(tr('导出 CSV 失败: ') + f'{e}', file=sys.stderr)
+            code = 3
+    if args.json:
+        data = []
+        for rep, extra in outputs:
+            d = report_to_dict(rep)
+            d.update(extra)
+            data.append(d)
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    else:
+        for rep, extra in outputs:
+            print(render_text(rep))
+            if 'expect' in extra:
+                print(tr('—— 哈希核对 ——'))
+                print(f"[{extra['expect']['title']}] {extra['expect']['detail']}")
+            if 'compare' in extra:
+                print(tr('—— 与 {} 比对 ——').format(os.path.basename(args.compare)))
+                print(render_compare(extra['compare']))
+            print()
+    return code
+if __name__ == '__main__':
+    sys.exit(main())

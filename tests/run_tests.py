@@ -1,0 +1,749 @@
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+SAMPLES = os.path.join(ROOT, "samples")
+sys.path.insert(0, ROOT)
+os.environ["FILETRUTH_LANG"] = "zh"
+
+from filetruth.engine import analyze_file, compare_files, compare_with_hash  # noqa: E402
+
+PY = sys.executable
+passed = 0
+failed = 0
+
+
+def check(cond, name, extra=""):
+    global passed, failed
+    if cond:
+        passed += 1
+        print("  PASS", name)
+    else:
+        failed += 1
+        print("  FAIL", name, extra)
+
+
+def titles(rep):
+    return " | ".join(f.title for f in rep.findings)
+
+
+def main():
+    print("== 结构检测用例 ==")
+    cases = [
+        ("clean.png", "clean", None),
+        ("clean.jpg", "clean", None),
+        ("clean.pdf", "clean", None),
+        ("normal.docx", "clean", None),
+        ("notes.txt", "clean", None),
+        ("archive.zip", "clean", None),
+        ("ai.png", "warn", "AI"),
+        ("appended.png", "warn", "附加"),
+        ("appended.jpg", "warn", "附加"),
+        ("edited.jpg", "warn", "编辑软件"),
+        ("updated.pdf", "warn", "增量"),
+        ("updated.pdf", "warn", "JavaScript"),
+        ("macro.docx", "warn", "宏"),
+        ("archive_trailing.zip", "warn", "附加"),
+        ("tampered.exe", "warn", "校验和"),
+        ("badcrc.png", "danger", "CRC"),
+        ("truncated.jpg", "danger", "JPEG"),
+        ("fake.jpg", "danger", "不符"),
+        ("thumb_ok.jpg", "clean", "缩略图与主图内容一致"),
+        ("thumb_bad.jpg", "warn", "缩略图与主图内容明显不一致"),
+        ("splice_screenshot.jpg", "warn", "局部区域压缩特征与全图不一致"),
+        ("splice_screenshot.png", "warn", "局部区域纹理"),
+        ("video_ok.mp4", "clean", "已做流媒体优化"),
+        ("video_edited.mp4", "warn", "时间倒挂"),
+        ("video_truncated.mp4", "danger", "mdat"),
+        ("audio_ok.mp3", "clean", None),
+        ("audio_bad.mp3", "danger", "ID3v2 标签被截断"),
+    ]
+    has_win_exe = os.path.exists(os.path.join(SAMPLES, "signed.exe"))
+    if has_win_exe:
+        cases.append(("signed.exe", "clean", None))
+    else:
+        cases.append(("mini.exe", "clean", None))
+        cases.append(("packed.exe", "warn", "加壳"))
+    cache = {}
+    for name, verdict, kw in cases:
+        if name not in cache:
+            cache[name] = analyze_file(os.path.join(SAMPLES, name))
+        rep = cache[name]
+        cond = rep.verdict == verdict and (kw is None or kw in titles(rep))
+        check(cond, f"{name} -> {verdict}" + (f" ({kw})" if kw else ""), f"got {rep.verdict} / {titles(rep)}")
+
+    print("== 截图与视频/音频取证用例 ==")
+    from filetruth import screenshot_check, video_check
+    rep_sj = cache["splice_screenshot.jpg"]
+    check(any(k == "压缩一致性扫描" for k, _ in rep_sj.facts), "JPEG 截图写入压缩一致性扫描事实", str(rep_sj.facts))
+    check(any("8x8" in f.detail and "不是绝对鉴定" in f.detail or "并非绝对鉴定" in f.detail or "属于线索" in f.detail for f in rep_sj.findings), "截图告警带线索说明", titles(rep_sj))
+    rep_sp = cache["splice_screenshot.png"]
+    check(any(k == "局部纹理一致性扫描" for k, _ in rep_sp.facts), "PNG 截图写入纹理一致性扫描事实")
+    heat_path = os.path.join(SAMPLES, "_tmp_heat.png")
+    stats = screenshot_check.render_heatmap(os.path.join(SAMPLES, "splice_screenshot.jpg"), heat_path)
+    heat_ok = False
+    warm = 0
+    if os.path.isfile(heat_path) and os.path.getsize(heat_path) > 1000:
+        from PIL import Image
+        him = Image.open(heat_path).convert("RGB")
+        getter = getattr(him, "get_flattened_data", him.getdata)
+        for r, g, b in getter():
+            if r > 170 and r > g + 40 and r > b + 40:
+                warm += 1
+        heat_ok = him.size[0] >= 400 and warm > 100
+    check(heat_ok and len(stats.get("regions") or []) >= 1, "热力图 PNG 可生成且含暖色高亮区域", f"warm={warm} stats={ {k: stats.get(k) for k in ('grid_w','grid_h','width','height')} }")
+    rep_vo = cache["video_ok.mp4"]
+    check(any(k == "容器品牌 (ftyp)" and "isom" in v for k, v in rep_vo.facts), "MP4 ftyp 品牌写入事实", str(rep_vo.facts))
+    check(any(k == "编码器标签 (©too)" and "TestEncoder 1.0" in v for k, v in rep_vo.facts), "MP4 ©too 编码器标签写入事实")
+    check(any(k == "视频尺寸" and "640 x 360" in v for k, v in rep_vo.facts), "MP4 视频尺寸解析")
+    rep_ve = cache["video_edited.mp4"]
+    check("末尾附加" in titles(rep_ve) and "时间倒挂" in titles(rep_ve) and "编辑列表" in titles(rep_ve), "MP4 末尾附加/时间倒挂/编辑列表均检出", titles(rep_ve))
+    check(any(k == "GPS 位置" and "+22.5431" in v for k, v in rep_ve.facts), "MP4 GPS 位置解析", str(rep_ve.facts))
+    check("moov 位于 mdat 之后" in titles(rep_ve), "MP4 moov 后置（未流媒体优化）提示", titles(rep_ve))
+    rep_ao = cache["audio_ok.mp3"]
+    check(any(k == "音频参数" and "128 kbps" in v and "44100 Hz" in v and "Layer III" in v for k, v in rep_ao.facts), "MP3 音频参数解析正确（含 44100 Hz）", str(rep_ao.facts))
+    check(any(k == "编码软件标签 (TSSE)" and "LAME" in v for k, v in rep_ao.facts), "MP3 TSSE 编码软件标签解析")
+    check(any(k == "ID3v1 标签" for k, _ in rep_ao.facts), "MP3 ID3v1 标签识别")
+    rep_ab = cache["audio_bad.mp3"]
+    check(any("标签被截断" in f.title for f in rep_ab.findings), "MP3 ID3v2 截断 -> danger", titles(rep_ab))
+
+    print("== 哈希核对用例 ==")
+    rep = analyze_file(os.path.join(SAMPLES, "clean.png"))
+    sha = rep.hashes["sha256"]
+    check(compare_with_hash(rep, sha)[0] == "ok", "sha256 一致")
+    check(compare_with_hash(rep, "  " + sha.upper() + " \n")[0] == "ok", "大写/空白容错")
+    check(compare_with_hash(rep, "sha256:" + sha)[0] == "ok", "带前缀容错")
+    check(compare_with_hash(rep, "0" * 64)[0] == "danger", "sha256 不一致 -> danger")
+    check(compare_with_hash(rep, rep.hashes["md5"])[0] == "ok", "md5 自动识别")
+    check(compare_with_hash(rep, "abc")[0] == "warn", "长度错误 -> warn")
+    check(compare_with_hash(rep, "z" * 64)[0] == "warn", "非法字符 -> warn")
+
+    print("== 文件比对用例 ==")
+    tmp = os.path.join(SAMPLES, "_tmp_compare.bin")
+    src = os.path.join(SAMPLES, "clean.png")
+    shutil.copyfile(src, tmp)
+    res = compare_files(src, tmp)
+    check(res["same"] is True, "相同文件比对")
+    data = bytearray(open(src, "rb").read())
+    data[100] ^= 0xFF
+    with open(tmp, "wb") as f:
+        f.write(bytes(data))
+    res = compare_files(src, tmp)
+    check(res["same"] is False and res["first_diff"] == 100 and res["diff_bytes"] == 1,
+          "单字节差异定位", str(res))
+    data = open(src, "rb").read()
+    with open(tmp, "wb") as f:
+        f.write(data + b"tail")
+    res = compare_files(src, tmp)
+    check(res["same"] is False and res["first_diff"] == len(data), "尾部追加差异定位", str(res))
+    os.remove(tmp)
+
+    print("== 图片取证（量化表 / EXIF 缩略图）==")
+    rep = analyze_file(os.path.join(SAMPLES, "clean.jpg"))
+    check(any("量化表指纹" in k and "Q≈90" in v for k, v in rep.facts), "JPEG 量化表指纹估算 Q≈90", str(rep.facts))
+    check(any("标准 libjpeg" in v for k, v in rep.facts if "量化表" in k), "Pillow JPEG 表识别为标准 libjpeg 表")
+    rep_ok = analyze_file(os.path.join(SAMPLES, "thumb_ok.jpg"))
+    check(rep_ok.verdict == "clean" and "缩略图与主图内容一致" in titles(rep_ok), "缩略图与主图一致 -> ok", f"{rep_ok.verdict} / {titles(rep_ok)}")
+    check(any(k == "EXIF 缩略图" for k, _ in rep_ok.facts), "EXIF 缩略图尺寸写入事实")
+    check("量化表不同" in titles(rep_ok), "缩略图与主图量化表不同给出提示")
+    rep_bad = analyze_file(os.path.join(SAMPLES, "thumb_bad.jpg"))
+    check(rep_bad.verdict == "warn" and "缩略图与主图内容明显不一致" in titles(rep_bad), "缩略图与主图不一致 -> warn", f"{rep_bad.verdict} / {titles(rep_bad)}")
+
+    print("== 批量扫描 / 清单核对 / 报告导出 ==")
+    from filetruth import batch
+    files = batch.collect_files([SAMPLES])
+    check(len(files) >= 18 and all(os.path.isfile(p) for p in files), "collect_files 递归收集样本", str(len(files)))
+
+    tmpdir = os.path.join(SAMPLES, "_tmp_batch")
+    shutil.rmtree(tmpdir, ignore_errors=True)
+    os.makedirs(os.path.join(tmpdir, "sub"))
+    os.makedirs(os.path.join(tmpdir, ".venv"))
+    shutil.copyfile(os.path.join(SAMPLES, "clean.png"), os.path.join(tmpdir, "a.png"))
+    shutil.copyfile(os.path.join(SAMPLES, "notes.txt"), os.path.join(tmpdir, "sub", "b.txt"))
+    shutil.copyfile(os.path.join(SAMPLES, "fake.jpg"), os.path.join(tmpdir, ".venv", "skip.bin"))
+    collected = batch.collect_files([tmpdir])
+    rel = sorted(os.path.relpath(p, tmpdir).replace("\\", "/") for p in collected)
+    check(rel == ["a.png", "sub/b.txt"], "collect_files 递归并跳过 .venv 等目录", str(rel))
+
+    def sha256_file(p):
+        h = hashlib.sha256()
+        with open(p, "rb") as f:
+            h.update(f.read())
+        return h.hexdigest()
+
+    sha_a = sha256_file(os.path.join(tmpdir, "a.png"))
+    sha_b = sha256_file(os.path.join(tmpdir, "sub", "b.txt"))
+    good_manifest = os.path.join(tmpdir, "SHA256SUMS.txt")
+    with open(good_manifest, "w", encoding="utf-8") as f:
+        f.write(f"{sha_a} *a.png\n\n# comment line\n{sha_b}  sub/b.txt\n")
+    res = batch.verify_manifest(good_manifest)
+    check(res["summary"]["ok"] == 2 and res["summary"]["mismatch"] == 0 and res["summary"]["missing"] == 0,
+          "sha256sum 格式清单全部一致", str(res["summary"]))
+
+    bad_manifest = os.path.join(tmpdir, "sums_bad.txt")
+    with open(bad_manifest, "w", encoding="utf-8") as f:
+        f.write(f"{'0' * 64}  a.png\n{sha_b}  sub/b.txt\n{sha_a}  missing.bin\n")
+    res = batch.verify_manifest(bad_manifest)
+    check(res["summary"]["mismatch"] == 1 and res["summary"]["missing"] == 1 and res["summary"]["ok"] == 1,
+          "清单不一致 / 缺失分别统计", str(res["summary"]))
+
+    ps_manifest = os.path.join(tmpdir, "ps_hashes.txt")
+    with open(ps_manifest, "w", encoding="utf-8") as f:
+        f.write(f"Algorithm : SHA256\nHash      : {sha_a.upper()}\nPath      : {os.path.join(tmpdir, 'a.png')}\n\n")
+        f.write("Algorithm       Hash                                                             Path\n")
+        f.write("---------       ----                                                             ----\n")
+        f.write(f"SHA256          {sha_b}  sub/b.txt\n")
+    res = batch.verify_manifest(ps_manifest)
+    check(res["summary"]["ok"] == 2, "PowerShell Get-FileHash 文本格式清单可解析", str(res["summary"]))
+
+    scandir = os.path.join(tmpdir, "scandir")
+    os.makedirs(os.path.join(scandir, "inner"))
+    shutil.copyfile(os.path.join(SAMPLES, "clean.png"), os.path.join(scandir, "one.png"))
+    shutil.copyfile(os.path.join(SAMPLES, "notes.txt"), os.path.join(scandir, "inner", "two.txt"))
+    reps = batch.scan_paths([scandir], workers=2)
+    check(len(reps) == 2 and all(r.verdict == "clean" for r in reps), "scan_paths 批量分析文件夹", str([(r.path, r.verdict) for r in reps]))
+
+    html_path = os.path.join(tmpdir, "report.html")
+    csv_path = os.path.join(tmpdir, "report.csv")
+    batch.export_html(reps, html_path)
+    batch.export_csv(reps, csv_path)
+    with open(html_path, encoding="utf-8") as f:
+        html_text = f.read()
+    check("FileTruth 扫描报告" in html_text and "one.png" in html_text and "<details" in html_text, "HTML 报告导出内容完整")
+    with open(csv_path, encoding="utf-8-sig") as f:
+        csv_text = f.read()
+    check("文件名,路径,大小(字节),类型,结论" in csv_text and "one.png" in csv_text and "two.txt" in csv_text, "CSV 报告导出内容完整")
+
+    print("== 命令行用例 ==")
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    def run(*args):
+        return subprocess.run([PY, "-m", "filetruth", *args], cwd=ROOT, capture_output=True, env=env, timeout=120)
+
+    cp = run(os.path.join("samples", "clean.png"))
+    check(cp.returncode == 0, "CLI clean -> rc 0", f"rc={cp.returncode} err={cp.stderr[:300]!r}")
+    check("未见明显篡改痕迹" in cp.stdout.decode("utf-8", "replace"), "CLI 文本输出含结论")
+
+    cp = run(os.path.join("samples", "updated.pdf"))
+    check(cp.returncode == 1, "CLI warn -> rc 1", f"rc={cp.returncode}")
+
+    cp = run(os.path.join("samples", "fake.jpg"))
+    check(cp.returncode == 2, "CLI danger -> rc 2", f"rc={cp.returncode}")
+
+    cp = run("--json", os.path.join("samples", "clean.pdf"))
+    ok_json = False
+    try:
+        arr = json.loads(cp.stdout.decode("utf-8"))
+        ok_json = isinstance(arr, list) and arr[0]["verdict"] == "clean" and arr[0]["hashes"]["sha256"]
+    except Exception:
+        pass
+    check(ok_json, "CLI --json 输出可解析")
+
+    cp = run("--expect", sha, os.path.join("samples", "clean.png"))
+    check(cp.returncode == 0 and "哈希一致" in cp.stdout.decode("utf-8", "replace"), "CLI --expect 正确哈希 -> rc 0")
+    cp = run("--expect", "0" * 64, os.path.join("samples", "clean.png"))
+    check(cp.returncode == 2 and "哈希不一致" in cp.stdout.decode("utf-8", "replace"), "CLI --expect 错误哈希 -> rc 2")
+
+    cp = run("--compare", os.path.join("samples", "clean.png"), os.path.join("samples", "clean.png"))
+    check(cp.returncode == 0 and "完全一致" in cp.stdout.decode("utf-8", "replace"), "CLI --compare 相同 -> rc 0")
+    cp = run("--compare", os.path.join("samples", "clean.png"), os.path.join("samples", "appended.png"))
+    check(cp.returncode == 2 and "不一致" in cp.stdout.decode("utf-8", "replace"), "CLI --compare 不同 -> rc 2")
+
+    cp = subprocess.run([PY, "-m", "filetruth.cli"], cwd=ROOT, capture_output=True, env=env, timeout=60)
+    check(cp.returncode == 3, "CLI 无参数 -> rc 3", f"rc={cp.returncode}")
+    cp = run("samples/not_exist_file.bin")
+    check(cp.returncode == 3, "CLI 文件不存在 -> rc 3")
+
+    cli_html = os.path.join(tmpdir, "cli_report.html")
+    cli_csv = os.path.join(tmpdir, "cli_report.csv")
+    cp = run("--html", cli_html, "--csv", cli_csv, os.path.join("samples", "clean.png"), os.path.join("samples", "clean.jpg"))
+    check(cp.returncode == 0 and os.path.isfile(cli_html) and os.path.isfile(cli_csv), "CLI --html/--csv 导出", f"rc={cp.returncode} err={cp.stderr[:200]!r}")
+    if os.path.isfile(cli_html):
+        with open(cli_html, encoding="utf-8") as f:
+            cli_html_text = f.read()
+        check("clean.png" in cli_html_text and "clean.jpg" in cli_html_text, "CLI 导出 HTML 含多个文件")
+
+    cp = run(scandir, "--json")
+    ok_dir = False
+    try:
+        arr = json.loads(cp.stdout.decode("utf-8"))
+        ok_dir = cp.returncode == 0 and len(arr) == 2 and {x["verdict"] for x in arr} == {"clean"}
+    except Exception:
+        pass
+    check(ok_dir, "CLI 直接传文件夹递归扫描", f"rc={cp.returncode} out={cp.stdout[:200]!r} err={cp.stderr[:200]!r}")
+
+    cp = run("--verify", good_manifest)
+    check(cp.returncode == 0 and "一致 2" in cp.stdout.decode("utf-8", "replace"), "CLI --verify 清单一致 -> rc 0", f"rc={cp.returncode} out={cp.stdout[:300]!r}")
+    cp = run("--verify", bad_manifest)
+    check(cp.returncode == 2 and "不一致 1" in cp.stdout.decode("utf-8", "replace") and "缺失 1" in cp.stdout.decode("utf-8", "replace"), "CLI --verify 有异常 -> rc 2", f"rc={cp.returncode} out={cp.stdout[:300]!r}")
+
+    cp = run("--context-menu", "status")
+    check(cp.returncode == 0, "CLI --context-menu status 可调用", f"rc={cp.returncode} err={cp.stderr[:200]!r}")
+
+    print("== 截图热力图 CLI 用例 ==")
+    hm_cli = os.path.join(tmpdir, "cli_heat.png")
+    cp = run("--heatmap", hm_cli, os.path.join("samples", "splice_screenshot.jpg"))
+    check(cp.returncode == 1 and os.path.isfile(hm_cli) and "热力图已保存" in cp.stderr.decode("utf-8", "replace"),
+          "CLI --heatmap 生成热力图（warn -> rc 1）", f"rc={cp.returncode} err={cp.stderr[:200]!r}")
+    cp = run("--heatmap", os.path.join(tmpdir, "x.png"), os.path.join("samples", "notes.txt"))
+    check(cp.returncode == 3 and "热力图仅支持" in cp.stderr.decode("utf-8", "replace"), "CLI --heatmap 非图片 -> rc 3", f"rc={cp.returncode} err={cp.stderr[:200]!r}")
+    cp = run("--heatmap", os.path.join(tmpdir, "x.png"), os.path.join("samples", "clean.png"), os.path.join("samples", "clean.jpg"))
+    check(cp.returncode == 3 and "单张图片" in cp.stderr.decode("utf-8", "replace"), "CLI --heatmap 多文件 -> rc 3", f"rc={cp.returncode} err={cp.stderr[:200]!r}")
+
+    print("== 文件夹 A/B 对比用例 ==")
+    from filetruth import tree_compare
+    import time as _time
+    ta = os.path.join(tmpdir, "tree_a")
+    tb = os.path.join(tmpdir, "tree_b")
+    os.makedirs(os.path.join(ta, "sub"))
+    os.makedirs(os.path.join(tb, "sub"))
+    for d in (ta, tb):
+        os.makedirs(os.path.join(d, "sub"), exist_ok=True)
+    def wr(p, text):
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+    wr(os.path.join(ta, "same.txt"), "same content\n")
+    wr(os.path.join(tb, "same.txt"), "same content\n")
+    wr(os.path.join(ta, "modified.txt"), "hello old\n")
+    wr(os.path.join(tb, "modified.txt"), "hello new longer\n")
+    wr(os.path.join(ta, "only_a.txt"), "only in a\n")
+    wr(os.path.join(tb, "only_b.txt"), "only in b\n")
+    wr(os.path.join(ta, "sub", "timeonly.txt"), "same time test\n")
+    wr(os.path.join(tb, "sub", "timeonly.txt"), "same time test\n")
+    now = _time.time()
+    os.utime(os.path.join(ta, "sub", "timeonly.txt"), (now - 200, now - 200))
+    os.utime(os.path.join(tb, "sub", "timeonly.txt"), (now + 200, now + 200))
+    tres = tree_compare.compare_trees(ta, tb)
+    tsum = tres["summary"]
+    check(tsum == {"same": 1, "modified": 1, "meta_only": 1, "only_a": 1, "only_b": 1},
+          "文件夹对比统计（相同/内容改/仅时间/仅A/仅B）", str(tsum))
+    st_by_rel = {e["rel"]: e for e in tres["entries"]}
+    check(st_by_rel["modified.txt"]["status"] == "modified" and st_by_rel["modified.txt"]["first_diff"] is not None and st_by_rel["modified.txt"]["diff_bytes"] > 0,
+          "内容变化文件含首个差异偏移与差异字节数", str(st_by_rel.get("modified.txt")))
+    check(st_by_rel["sub/timeonly.txt"]["status"] == "meta_only", "仅修改时间变化的文件单独标出")
+    ttxt = tree_compare.render_tree_compare(tres)
+    check("内容已改" in ttxt and "仅 A 有" in ttxt and "仅 B 有" in ttxt and "仅时间变化" in ttxt, "文件夹对比文本输出含各类状态")
+    tree_html = os.path.join(tmpdir, "tree.html")
+    tree_compare.export_tree_compare_html(tres, tree_html)
+    with open(tree_html, encoding="utf-8") as f:
+        th = f.read()
+    check("modified.txt" in th and "only_a.txt" in th and "only_b.txt" in th and 'lang="zh-CN"' in th, "文件夹对比 HTML 报告导出")
+    cli_tree_html = os.path.join(tmpdir, "cli_tree.html")
+    cp = run("--compare-tree", ta, tb, "--tree-html", cli_tree_html)
+    tout = cp.stdout.decode("utf-8", "replace")
+    check(cp.returncode == 0 and "内容已改 1" in tout and "仅 A 有 1" in tout and "仅 B 有 1" in tout and os.path.isfile(cli_tree_html),
+          "CLI --compare-tree --tree-html 可用", f"rc={cp.returncode} out={tout[:200]!r} err={cp.stderr[:200]!r}")
+    cp = run("--compare-tree", os.path.join(tmpdir, "not_a_dir"), tb)
+    check(cp.returncode == 3, "CLI --compare-tree 路径不存在 -> rc 3", f"rc={cp.returncode}")
+
+    print("== 本地文件历史台账用例 ==")
+    from filetruth import history as hist_mod
+    cfg_hist = os.path.join(tmpdir, "cfg_hist")
+    env_hist = dict(env)
+    env_hist["FILETRUTH_CONFIG_DIR"] = cfg_hist
+    def run_h(*args):
+        return subprocess.run([PY, "-m", "filetruth", *args], cwd=ROOT, capture_output=True, env=env_hist, timeout=120)
+    hroot = os.path.join(tmpdir, "hist_root")
+    os.makedirs(hroot)
+    wr(os.path.join(hroot, "doc.txt"), "version one\n")
+    shutil.copyfile(os.path.join(SAMPLES, "clean.png"), os.path.join(hroot, "pic.png"))
+    wr(os.path.join(hroot, "old_only.txt"), "to be removed\n")
+    cp = run_h("--history", "record", "--history-dir", hroot)
+    check(cp.returncode == 0 and "已记录快照 #1" in cp.stdout.decode("utf-8", "replace") and "3 个文件" in cp.stdout.decode("utf-8", "replace"),
+          "CLI --history record 首次快照", f"rc={cp.returncode} out={cp.stdout[:200]!r} err={cp.stderr[:200]!r}")
+    check(os.path.isfile(os.path.join(cfg_hist, "history.db")), "历史台账数据库位于配置目录（不污染项目目录）")
+    wr(os.path.join(hroot, "doc.txt"), "version two changed\n")
+    shutil.copyfile(os.path.join(SAMPLES, "splice_screenshot.png"), os.path.join(hroot, "pic.png"))
+    wr(os.path.join(hroot, "new.txt"), "new file\n")
+    os.remove(os.path.join(hroot, "old_only.txt"))
+    cp = run_h("--history", "diff", "--history-dir", hroot)
+    hout = cp.stdout.decode("utf-8", "replace")
+    check(cp.returncode == 0 and "内容已改 2" in hout and "新增 1" in hout and "删除 1" in hout and "未变化 0" in hout,
+          "CLI --history diff 检出新增/删除/修改", f"rc={cp.returncode} out={hout[:400]!r} err={cp.stderr[:200]!r}")
+    check("doc.txt" in hout and "pic.png" in hout and "new.txt" in hout and "old_only.txt" in hout and "变化字段: " in hout,
+          "历史对比列出变化文件与变化字段", hout[:500])
+    check("结论 未见异常 -> 存在可疑痕迹" in hout, "历史对比记录图片判定结论变化", hout[:600])
+    cp = run_h("--history", "list")
+    lout = cp.stdout.decode("utf-8", "replace")
+    check(cp.returncode == 0 and "#1" in lout and hroot in lout, "CLI --history list 文本列出快照", lout[:200])
+    cp = run_h("--history", "list", "--json")
+    ljson_ok = False
+    try:
+        larr = json.loads(cp.stdout.decode("utf-8"))
+        ljson_ok = isinstance(larr, list) and len(larr) == 1 and larr[0]["id"] == 1 and larr[0]["file_count"] == 3
+    except Exception:
+        pass
+    check(ljson_ok, "CLI --history list --json 可解析", cp.stdout[:200])
+    cp = run_h("--history", "record", "--history-dir", hroot)
+    check(cp.returncode == 0 and "已记录快照 #2" in cp.stdout.decode("utf-8", "replace"), "CLI --history record 第二次快照")
+    cp = run_h("--history", "diff", "--history-dir", hroot)
+    hout2 = cp.stdout.decode("utf-8", "replace")
+    check("未变化 3" in hout2 and "内容已改 0" in hout2 and "新增 0" in hout2, "无变化时历史对比全部未变化", hout2[:300])
+    no_hist = os.path.join(tmpdir, "no_hist_dir")
+    os.makedirs(no_hist)
+    cp = run_h("--history", "diff", "--history-dir", no_hist)
+    check(cp.returncode == 3 and "还没有历史快照" in cp.stderr.decode("utf-8", "replace"), "无历史快照的文件夹 diff -> rc 3", f"rc={cp.returncode} err={cp.stderr[:200]!r}")
+    # 独立数据库路径 API 直接验证
+    db2 = os.path.join(tmpdir, "hist_direct.db")
+    hroot2 = os.path.join(tmpdir, "hist_root2")
+    os.makedirs(hroot2)
+    wr(os.path.join(hroot2, "a.txt"), "a\n")
+    info = hist_mod.record_scan(hroot2, db_path=db2, workers=1)
+    scans2 = hist_mod.list_scans(db_path=db2)
+    check(info["id"] == 1 and len(scans2) == 1 and hist_mod.diff_latest(hroot2, db_path=db2)["summary"]["same"] == 1,
+          "history API：record_scan/list_scans/diff_latest 指定 db_path", str(info))
+
+    print("== 国际化与首次启动语言选择 ==")
+    from filetruth import i18n
+
+    def has_cjk(text):
+        return any("\u4e00" <= ch <= "\u9fff" or "\u3000" <= ch <= "\u303f" or "\uff00" <= ch <= "\uffef" for ch in text)
+
+    cfg_en = os.path.join(tmpdir, "cfg_default")
+    env_i18n = dict(env)
+    env_i18n.pop("FILETRUTH_LANG", None)
+    env_i18n["FILETRUTH_CONFIG_DIR"] = cfg_en
+
+    def run_i18n(extra_env, *args):
+        return subprocess.run([PY, "-m", "filetruth", *args], cwd=ROOT, capture_output=True, env=extra_env, timeout=120)
+
+    cp = run_i18n(env_i18n, os.path.join("samples", "clean.png"))
+    out = cp.stdout.decode("utf-8", "replace")
+    check(cp.returncode == 0 and "No obvious signs of tampering" in out and not has_cjk(out),
+          "未配置语言时默认英文输出", f"rc={cp.returncode} out={out[:200]!r}")
+
+    cp = run_i18n(env_i18n, "--expect", sha, os.path.join("samples", "clean.png"))
+    out = cp.stdout.decode("utf-8", "replace")
+    check(cp.returncode == 0 and "Hash match (SHA256)" in out and not has_cjk(out),
+          "英文哈希核对文案", f"out={out[:200]!r}")
+    cp = run_i18n(env_i18n, "--expect", "0" * 64, os.path.join("samples", "clean.png"))
+    out = cp.stdout.decode("utf-8", "replace")
+    check(cp.returncode == 2 and "Hash mismatch (SHA256)" in out and not has_cjk(out),
+          "英文哈希不一致文案", f"out={out[:200]!r}")
+
+    en_html = os.path.join(tmpdir, "en_report.html")
+    en_csv = os.path.join(tmpdir, "en_report.csv")
+    cp = run_i18n(env_i18n, "--html", en_html, "--csv", en_csv, os.path.join("samples", "clean.png"), os.path.join("samples", "fake.jpg"))
+    check(cp.returncode == 2 and os.path.isfile(en_html) and os.path.isfile(en_csv), "英文模式导出 HTML/CSV", f"rc={cp.returncode}")
+    if os.path.isfile(en_html) and os.path.isfile(en_csv):
+        with open(en_html, encoding="utf-8") as f:
+            htxt = f.read()
+        with open(en_csv, encoding="utf-8-sig") as f:
+            ctxt = f.read()
+        check("FileTruth Scan Report" in htxt and "Clean" in htxt and "High risk" in htxt and not has_cjk(htxt),
+              "英文 HTML 报告无中文残留")
+        check(ctxt.splitlines()[0].startswith("File name,Path,Size (bytes),Type,Verdict") and not has_cjk(ctxt),
+              "英文 CSV 表头与内容")
+
+    cp = run_i18n(env_i18n, "--lang", "ja", os.path.join("samples", "clean.png"))
+    out = cp.stdout.decode("utf-8", "replace")
+    check(cp.returncode == 0 and "明確な改ざんの痕跡はありません" in out and "判定:" in out,
+          "日文输出（--lang ja 临时覆盖）", f"rc={cp.returncode} out={out[:200]!r}")
+    cp = run_i18n(env_i18n, "--lang", "ja", os.path.join("samples", "fake.jpg"))
+    out = cp.stdout.decode("utf-8", "replace")
+    check(cp.returncode == 2 and "高リスク：改ざんまたは偽装の疑い" in out and "判定:" in out,
+          "日文危险结论文案", f"out={out[:200]!r}")
+
+    cp = run_i18n(env_i18n, "--set-lang", "ja")
+    cfg_file = os.path.join(cfg_en, "config.json")
+    saved_ok = False
+    try:
+        with open(cfg_file, encoding="utf-8") as f:
+            saved_ok = json.load(f).get("language") == "ja"
+    except Exception:
+        pass
+    check(cp.returncode == 0 and saved_ok, "--set-lang ja 持久化到配置文件")
+    cp = run_i18n(env_i18n, os.path.join("samples", "clean.png"))
+    check("明確な改ざんの痕跡はありません" in cp.stdout.decode("utf-8", "replace"),
+          "持久化后无参数启动使用日文")
+    env_override = dict(env_i18n)
+    env_override["FILETRUTH_LANG"] = "en"
+    cp = run_i18n(env_override, os.path.join("samples", "clean.png"))
+    check("No obvious signs of tampering" in cp.stdout.decode("utf-8", "replace"),
+          "FILETRUTH_LANG 可临时覆盖配置")
+    with open(cfg_file, encoding="utf-8") as f:
+        check(json.load(f).get("language") == "ja", "临时覆盖不修改配置文件")
+    cp = run_i18n(env_i18n, "--lang", "fr", os.path.join("samples", "clean.png"))
+    check(cp.returncode == 3, "--lang 不支持的语言 -> rc 3")
+    cp = run_i18n(env_i18n, "--set-lang", "fr")
+    with open(cfg_file, encoding="utf-8") as f:
+        still_ja = json.load(f).get("language") == "ja"
+    check(cp.returncode == 3 and still_ja, "--set-lang 不支持的语言不写配置")
+
+    cfg_first = os.path.join(tmpdir, "cfg_first")
+    cfg_first2 = os.path.join(tmpdir, "cfg_first2")
+    saved_lang_env = os.environ.pop("FILETRUTH_LANG", None)
+    saved_cfg_env = os.environ.get("FILETRUTH_CONFIG_DIR")
+    saved_current = i18n._current
+    try:
+        os.environ["FILETRUTH_CONFIG_DIR"] = cfg_first
+        i18n._current = None
+        called = []
+        res = i18n.first_run_setup(lambda: (called.append(1), "ja")[1])
+        with open(os.path.join(cfg_first, "config.json"), encoding="utf-8") as f:
+            saved = json.load(f).get("language")
+        check(res == "ja" and saved == "ja" and len(called) == 1,
+              "首次启动调用语言选择并保存结果")
+        i18n._current = None
+        prompted = []
+
+        def should_not_prompt():
+            prompted.append(1)
+            return "en"
+
+        res2 = i18n.first_run_setup(should_not_prompt)
+        check(res2 == "ja" and not prompted, "已有语言配置时不再弹出选择")
+        os.environ["FILETRUTH_CONFIG_DIR"] = cfg_first2
+        i18n._current = None
+        res3 = i18n.first_run_setup(lambda: "fr")
+        with open(os.path.join(cfg_first2, "config.json"), encoding="utf-8") as f:
+            saved3 = json.load(f).get("language")
+        check(res3 == "en" and saved3 == "en", "非支持语言选择回退为英文")
+    finally:
+        if saved_cfg_env is None:
+            os.environ.pop("FILETRUTH_CONFIG_DIR", None)
+        else:
+            os.environ["FILETRUTH_CONFIG_DIR"] = saved_cfg_env
+        if saved_lang_env is not None:
+            os.environ["FILETRUTH_LANG"] = saved_lang_env
+        i18n._current = "zh"
+
+    cfg_flow = os.path.join(tmpdir, "cfg_flow")
+    env_flow = dict(env)
+    env_flow.pop("FILETRUTH_LANG", None)
+    env_flow["FILETRUTH_CONFIG_DIR"] = cfg_flow
+    flow_code = (
+        "import sys, types\n"
+        "sys.path.insert(0, " + repr(ROOT) + ")\n"
+        "from filetruth import i18n\n"
+        "i18n.ask_language_choice = lambda: 'ja'\n"
+        "seen = {}\n"
+        "fake = types.ModuleType('filetruth.gui')\n"
+        "fake.main = lambda paths=None: (seen.setdefault('lang', i18n.get_language()), 0)[1]\n"
+        "sys.modules['filetruth.gui'] = fake\n"
+        "import filetruth.__main__ as entry\n"
+        "sys.argv = ['filetruth']\n"
+        "rc = entry.run()\n"
+        "print('FLOW', rc, i18n.get_language(), seen.get('lang'))\n"
+    )
+    cp = subprocess.run([PY, "-c", flow_code], cwd=ROOT, capture_output=True, env=env_flow, timeout=120)
+    flow_out = cp.stdout.decode("utf-8", "replace")
+    flow_cfg_ok = False
+    try:
+        with open(os.path.join(cfg_flow, "config.json"), encoding="utf-8") as f:
+            flow_cfg_ok = json.load(f).get("language") == "ja"
+    except Exception:
+        pass
+    check("FLOW 0 ja ja" in flow_out and flow_cfg_ok,
+          "首次启动先选语言再加载 GUI（中/英/日）", f"out={flow_out!r} err={cp.stderr.decode('utf-8','replace')[:300]!r}")
+
+    cfg_gui_en = os.path.join(tmpdir, "cfg_gui_en")
+    os.makedirs(cfg_gui_en, exist_ok=True)
+    with open(os.path.join(cfg_gui_en, "config.json"), "w", encoding="utf-8") as f:
+        json.dump({"language": "en"}, f)
+    env_gui_en = dict(env)
+    env_gui_en.pop("FILETRUTH_LANG", None)
+    env_gui_en["FILETRUTH_CONFIG_DIR"] = cfg_gui_en
+    gui_code = (
+        "import sys, tkinter as tk\n"
+        "sys.path.insert(0, " + repr(ROOT) + ")\n"
+        "from filetruth import gui\n"
+        "root = tk.Tk(); root.withdraw()\n"
+        "app = gui.App(root); root.update()\n"
+        "print('BTN=' + app.btn_open.cget('text'))\n"
+        "print('BTN_HEAT=' + app.btn_heat.cget('text'))\n"
+        "print('BTN_PASTE=' + app.btn_paste.cget('text'))\n"
+        "print('BTN_TREE=' + app.btn_tree.cget('text'))\n"
+        "print('BTN_HIST=' + app.btn_history.cget('text'))\n"
+        "print('TITLE=' + root.title())\n"
+        "root.destroy()\n"
+    )
+    cp = subprocess.run([PY, "-c", gui_code], cwd=ROOT, capture_output=True, env=env_gui_en, timeout=120)
+    gout = cp.stdout.decode("utf-8", "replace")
+    check("BTN=Choose files…" in gout and "TITLE=File Authenticity Check · FileTruth" in gout
+          and "BTN_HEAT=Screenshot heatmap..." in gout and "BTN_PASTE=Paste screenshot" in gout
+          and "BTN_TREE=Folder compare..." in gout and "BTN_HIST=History ledger..." in gout,
+          "英文 GUI 按钮（含新增按钮）与窗口标题", f"out={gout!r} err={cp.stderr.decode('utf-8','replace')[:300]!r}")
+
+    print("== 新功能国际化与翻译覆盖 ==")
+    import ast as _ast
+    import glob as _glob
+    from filetruth.translations_en import EN as _EN
+    from filetruth.translations_ja import JA as _JA
+    _trkeys = set()
+    for fp in sorted(_glob.glob(os.path.join(ROOT, "filetruth", "*.py"))):
+        bn = os.path.basename(fp)
+        if bn in ("__init__.py", "__main__.py", "i18n.py", "translations_en.py", "translations_ja.py"):
+            continue
+        _tree = _ast.parse(open(fp, encoding="utf-8").read())
+        for _node in _ast.walk(_tree):
+            if isinstance(_node, _ast.Call) and isinstance(_node.func, _ast.Name) and _node.func.id == "tr" and _node.args:
+                _a = _node.args[0]
+                if isinstance(_a, _ast.Constant) and isinstance(_a.value, str):
+                    _trkeys.add(_a.value)
+    _miss_en = sorted(_trkeys - set(_EN))
+    _miss_ja = sorted(_trkeys - set(_JA))
+    _bad_en = [k for k, v in _EN.items() if k in _trkeys and has_cjk(v)]
+    check(len(_miss_en) == 0 and len(_miss_ja) == 0 and len(_bad_en) == 0 and len(_trkeys) >= 751,
+          "三语翻译覆盖全部 tr() 文案且英文表无中文残留",
+          f"keys={len(_trkeys)} en={len(_EN)} ja={len(_JA)} miss_en={_miss_en[:5]} miss_ja={_miss_ja[:5]} bad_en={_bad_en[:5]}")
+
+    env_i18n_en = dict(env_i18n)
+    env_i18n_en["FILETRUTH_LANG"] = "en"
+    cp = run_i18n(env_i18n_en, os.path.join("samples", "video_edited.mp4"))
+    vout = cp.stdout.decode("utf-8", "replace")
+    verr = cp.stderr.decode("utf-8", "replace")
+    check(cp.returncode == 1 and "Extra data appended after the MP4" in vout and "time reversal" in vout
+          and "Creation time (mvhd)" in vout and not has_cjk(vout) and not has_cjk(verr),
+          "英文输出：MP4 取证（末尾附加/时间倒挂/元数据）", f"rc={cp.returncode} out={vout[:400]!r} err={verr[:200]!r}")
+    cp = run_i18n(env_i18n_en, os.path.join("samples", "splice_screenshot.jpg"))
+    sout = cp.stdout.decode("utf-8", "replace")
+    serr = cp.stderr.decode("utf-8", "replace")
+    check(cp.returncode == 1 and "Local compression characteristics differ" in sout and "screenshot" in sout.lower()
+          and not has_cjk(sout) and not has_cjk(serr),
+          "英文输出：截图鉴伪/热力图线索", f"rc={cp.returncode} out={sout[:400]!r}")
+    hm_en = os.path.join(tmpdir, "cli_heat_en.png")
+    cp = run_i18n(env_i18n_en, "--heatmap", hm_en, os.path.join("samples", "splice_screenshot.jpg"))
+    sout = cp.stdout.decode("utf-8", "replace")
+    serr = cp.stderr.decode("utf-8", "replace")
+    check(cp.returncode == 1 and os.path.isfile(hm_en) and "Heatmap saved:" in serr and not has_cjk(sout) and not has_cjk(serr),
+          "英文输出：CLI --heatmap", f"rc={cp.returncode} err={serr[:200]!r}")
+    tree_en_html = os.path.join(tmpdir, "tree_en.html")
+    cp = run_i18n(env_i18n_en, "--compare-tree", ta, tb, "--tree-html", tree_en_html)
+    tout = cp.stdout.decode("utf-8", "replace")
+    check(cp.returncode == 0 and "modified 1" in tout and "only in A 1" in tout and "only in B 1" in tout and not has_cjk(tout),
+          "英文输出：文件夹对比", f"rc={cp.returncode} out={tout[:300]!r}")
+    with open(tree_en_html, encoding="utf-8") as f:
+        ten = f.read()
+    check('lang="en"' in ten and "Folder Comparison Report" in ten and "modified.txt" in ten and not has_cjk(ten),
+          "英文 HTML：文件夹对比报告无中文残留", ten[:300])
+    env_i18n_empty = dict(env_i18n_en)
+    env_i18n_empty["FILETRUTH_CONFIG_DIR"] = os.path.join(tmpdir, "cfg_en_empty_hist")
+    cp = run_i18n(env_i18n_empty, "--history", "list")
+    hout = cp.stdout.decode("utf-8", "replace")
+    check(cp.returncode == 0 and "No scan records in the ledger yet" in hout and not has_cjk(hout),
+          "英文输出：历史台账空列表", f"rc={cp.returncode} out={hout[:200]!r}")
+    cp = run_i18n(env_i18n, "--lang", "ja", os.path.join("samples", "video_ok.mp4"))
+    jout = cp.stdout.decode("utf-8", "replace")
+    check(cp.returncode == 0 and "ストリーミング最適化済み" in jout, "日文输出：MP4 取证标签", f"rc={cp.returncode} out={jout[:300]!r}")
+
+    print("== 右键菜单开关（不触碰注册表）==")
+    from filetruth import shellmenu
+    if sys.platform == "win32":
+        st = shellmenu.is_installed()
+        check(isinstance(st, bool), "Windows 下可读取右键菜单开关状态（只读，不修改注册表）")
+    else:
+        check(shellmenu.available() is False and shellmenu.is_installed() is False, "非 Windows 平台右键菜单开关自动禁用")
+        raised = False
+        try:
+            shellmenu.install()
+        except RuntimeError:
+            raised = True
+        check(raised, "非 Windows 调用右键菜单开关给出明确错误")
+
+    print("== GUI 冒烟用例 ==")
+    try:
+        import time
+        import tkinter as tk
+        from filetruth import gui
+        use_dnd = gui.HAS_DND and sys.platform == "win32"
+        root = gui.TkinterDnD.Tk() if use_dnd else tk.Tk()
+        root.withdraw()
+        app = gui.App(root)
+        app.add_file(os.path.join(SAMPLES, "clean.png"))
+        deadline = time.time() + 15
+        while time.time() < deadline and len(app.reports) < 1:
+            root.update()
+            time.sleep(0.05)
+        root.update()
+        check(len(app.reports) == 1, "GUI 后台分析写入结果")
+        check(all(hasattr(app, n) for n in ("btn_paste", "btn_heat", "btn_tree", "btn_history")),
+              "GUI 已创建粘贴截图/热力图/文件夹对比/历史台账按钮")
+        check(app.btn_heat.cget("text") == "截图热力图…" and app.btn_history.cget("text") == "历史台账…",
+              "GUI 新按钮中文文案正确")
+        check(hasattr(app, "menu_chk") and app.menu_var.get() == shellmenu.is_installed(), "GUI 右键菜单开关状态与系统一致")
+        if sys.platform == "win32":
+            check(str(app.menu_chk["state"]) != "disabled", "Windows 下右键菜单开关可操作")
+        else:
+            check(str(app.menu_chk["state"]) == "disabled", "非 Windows 下右键菜单开关禁用")
+        if use_dnd:
+            check(hasattr(root, "drop_target_register"), "拖拽组件已加载 (tkinterdnd2)")
+        else:
+            check(True, "非 Windows 平台使用普通 Tk（自动降级，跳过拖拽检查）")
+        # 模拟剪贴板里有一张截图，验证 Ctrl+V 粘贴处理链
+        try:
+            from PIL import Image as _PILImage, ImageGrab as _PILGrab
+            _orig_grab = _PILGrab.grabclipboard
+            _PILGrab.grabclipboard = lambda: _PILImage.new("RGB", (360, 240), (242, 243, 245))
+            try:
+                app._paste_screenshot()
+                deadline = time.time() + 15
+                while time.time() < deadline and len(app.reports) < 2:
+                    root.update()
+                    time.sleep(0.05)
+                root.update()
+                clip_paths = [p for p in app.reports if os.path.basename(p).startswith("clip_")]
+                check(len(clip_paths) >= 1 and analyze_file(clip_paths[0]).kind == "png",
+                      "GUI 粘贴剪贴板截图并完成后台分析（模拟剪贴板）", str(list(app.reports)))
+            finally:
+                _PILGrab.grabclipboard = _orig_grab
+        except Exception as e:
+            check(False, "GUI 粘贴剪贴板截图（模拟剪贴板）", f"{type(e).__name__}: {e}")
+        # 热力图预览窗口
+        try:
+            p_splice = os.path.join(SAMPLES, "splice_screenshot.jpg")
+            app.add_file(p_splice)
+            deadline = time.time() + 15
+            while time.time() < deadline and p_splice not in app.reports:
+                root.update()
+                time.sleep(0.05)
+            root.update()
+            app.tree.selection_set(app.path_to_iid[p_splice])
+            app._show_heatmap()
+            root.update()
+            tops = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+            check(len(tops) >= 1, "GUI 截图热力图预览窗口可打开", str(tops))
+            for w in tops:
+                w.destroy()
+        except Exception as e:
+            check(False, "GUI 截图热力图预览窗口", f"{type(e).__name__}: {e}")
+        # 历史台账窗口（使用临时配置目录，避免写入真实用户目录）
+        old_cfg_env = os.environ.get("FILETRUTH_CONFIG_DIR")
+        os.environ["FILETRUTH_CONFIG_DIR"] = os.path.join(tmpdir, "cfg_gui_hist")
+        try:
+            app._open_history()
+            root.update()
+            tops = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+            check(len(tops) >= 1, "GUI 历史台账窗口可打开", str(tops))
+            for w in tops:
+                w.destroy()
+        except Exception as e:
+            check(False, "GUI 历史台账窗口", f"{type(e).__name__}: {e}")
+        finally:
+            if old_cfg_env is None:
+                os.environ.pop("FILETRUTH_CONFIG_DIR", None)
+            else:
+                os.environ["FILETRUTH_CONFIG_DIR"] = old_cfg_env
+        root.destroy()
+    except Exception as e:
+        check(False, "GUI 冒烟", f"{type(e).__name__}: {e}")
+    shutil.rmtree(tmpdir, ignore_errors=True)
+    try:
+        if os.path.exists(heat_path):
+            os.remove(heat_path)
+    except Exception:
+        pass
+
+    print()
+    print(f"结果: {passed} passed, {failed} failed")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

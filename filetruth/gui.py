@@ -1,0 +1,626 @@
+from .i18n import tr
+
+import os
+import queue
+import sys
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+from . import shellmenu
+from .batch import collect_files, export_csv, export_html, verify_manifest
+from .engine import analyze_file, compare_files, compare_with_hash
+from .report_text import render_compare, render_segments
+from .util import human_size
+try:
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+    HAS_DND = True
+except Exception:
+    HAS_DND = False
+VERDICT_LABEL = {'clean': tr('未见异常'), 'warn': tr('可疑'), 'danger': tr('高风险')}
+TEXT_COLOR = {'ok': '#18794e', 'info': '#1f5f99', 'warn': '#b45309', 'danger': '#c62828'}
+VERDICT_COLOR = {'clean': '#18794e', 'warn': '#b45309', 'danger': '#c62828'}
+BG = '#f3f4f6'
+CARD = '#ffffff'
+BORDER = '#d9dce1'
+MANIFEST_LABEL = {'ok': tr('一致'), 'mismatch': tr('不一致'), 'missing': tr('缺失'), 'bad_format': tr('格式错误')}
+
+class App:
+
+    def __init__(self, root):
+        self.root = root
+        self.reports = {}
+        self.path_to_iid = {}
+        self.iid_to_path = {}
+        self.queue = queue.Queue()
+        self.tasks = queue.Queue()
+        self.counter = 0
+        for _ in range(4):
+            threading.Thread(target=self._worker_loop, daemon=True).start()
+        self._build_ui()
+        self.root.after(80, self._poll)
+
+    def _build_ui(self):
+        r = self.root
+        r.title(tr('文件真伪检测 · FileTruth'))
+        r.geometry('1160x780')
+        r.minsize(980, 620)
+        r.configure(bg=BG)
+        header = tk.Frame(r, bg=CARD)
+        header.pack(fill='x', side='top')
+        tk.Label(header, text=tr('文件真伪检测'), font=('Microsoft YaHei UI', 18, 'bold'), bg=CARD, fg='#111827').pack(anchor='w', padx=18, pady=(14, 0))
+        tk.Label(header, text=tr('纯本地分析，不上传任何文件。把文件或文件夹拖进窗口，或点击「选择文件 / 选择文件夹」。'), font=('Microsoft YaHei UI', 10), bg=CARD, fg='#6b7280').pack(anchor='w', padx=18, pady=(2, 12))
+        bar = tk.Frame(r, bg=BG)
+        bar.pack(fill='x', padx=14, pady=(10, 6))
+        self.btn_open = tk.Button(bar, text=tr('选择文件…'), command=self._pick_files, font=('Microsoft YaHei UI', 10), bg='#2563eb', fg='white', activebackground='#1d4ed8', activeforeground='white', relief='flat', padx=14, pady=5, cursor='hand2')
+        self.btn_open.pack(side='left')
+        self.btn_folder = tk.Button(bar, text=tr('选择文件夹…'), command=self._pick_folder, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=12, pady=5, cursor='hand2')
+        self.btn_folder.pack(side='left', padx=(8, 0))
+        self.btn_manifest = tk.Button(bar, text=tr('校验哈希清单…'), command=self._verify_manifest_file, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=12, pady=5, cursor='hand2')
+        self.btn_manifest.pack(side='left', padx=(8, 0))
+        self.btn_export = tk.Button(bar, text=tr('导出报告…'), command=self._export_report, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=12, pady=5, cursor='hand2')
+        self.btn_export.pack(side='left', padx=(8, 0))
+        self.btn_cmp = tk.Button(bar, text=tr('与另一文件比对…'), command=self._pick_compare, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=12, pady=5, highlightbackground=BORDER, cursor='hand2')
+        self.btn_cmp.pack(side='left', padx=(8, 0))
+        self.btn_copy = tk.Button(bar, text=tr('复制 SHA256'), command=self._copy_sha, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=12, pady=5, cursor='hand2')
+        self.btn_copy.pack(side='left', padx=(8, 0))
+        self.btn_clear = tk.Button(bar, text=tr('清空列表'), command=self._clear, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=12, pady=5, cursor='hand2')
+        self.btn_clear.pack(side='left', padx=(8, 0))
+        self.status = tk.Label(bar, text=tr('就绪'), font=('Microsoft YaHei UI', 9), bg=BG, fg='#6b7280')
+        self.status.pack(side='right')
+        bar2 = tk.Frame(r, bg=BG)
+        bar2.pack(fill='x', padx=14, pady=(0, 6))
+        self.btn_paste = tk.Button(bar2, text=tr('粘贴截图'), command=self._paste_screenshot, font=('Microsoft YaHei UI', 9), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=11, pady=4, cursor='hand2')
+        self.btn_paste.pack(side='left')
+        self.btn_heat = tk.Button(bar2, text=tr('截图热力图…'), command=self._show_heatmap, font=('Microsoft YaHei UI', 9), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=11, pady=4, cursor='hand2')
+        self.btn_heat.pack(side='left', padx=(6, 0))
+        self.btn_tree = tk.Button(bar2, text=tr('文件夹对比…'), command=self._compare_folders, font=('Microsoft YaHei UI', 9), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=11, pady=4, cursor='hand2')
+        self.btn_tree.pack(side='left', padx=(6, 0))
+        self.btn_history = tk.Button(bar2, text=tr('历史台账…'), command=self._open_history, font=('Microsoft YaHei UI', 9), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=11, pady=4, cursor='hand2')
+        self.btn_history.pack(side='left', padx=(6, 0))
+        body = tk.Frame(r, bg=BG)
+        body.pack(fill='both', expand=True, padx=14, pady=(0, 10))
+        left = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        left.pack(side='left', fill='y')
+        cols = ('name', 'kind', 'verdict', 'size')
+        self.tree = ttk.Treeview(left, columns=cols, show='headings', selectmode='browse', height=20)
+        self.tree.heading('name', text=tr('文件名'))
+        self.tree.heading('kind', text=tr('类型'))
+        self.tree.heading('verdict', text=tr('结论'))
+        self.tree.heading('size', text=tr('大小'))
+        self.tree.column('name', width=210, anchor='w')
+        self.tree.column('kind', width=140, anchor='w')
+        self.tree.column('verdict', width=110, anchor='w')
+        self.tree.column('size', width=80, anchor='e')
+        self.tree.tag_configure('clean', foreground=VERDICT_COLOR['clean'])
+        self.tree.tag_configure('warn', foreground=VERDICT_COLOR['warn'])
+        self.tree.tag_configure('danger', foreground=VERDICT_COLOR['danger'])
+        self.tree.tag_configure('pending', foreground='#6b7280')
+        vsb = ttk.Scrollbar(left, orient='vertical', command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.pack(side='left', fill='both', expand=True, padx=(6, 0), pady=6)
+        vsb.pack(side='right', fill='y', pady=6, padx=(0, 4))
+        self.tree.bind('<<TreeviewSelect>>', self._on_select)
+        right = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        right.pack(side='left', fill='both', expand=True, padx=(10, 0))
+        self.detail = tk.Text(right, wrap='word', font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', relief='flat', padx=12, pady=10, state='disabled', cursor='arrow', spacing1=1, spacing3=2)
+        dvsb = ttk.Scrollbar(right, orient='vertical', command=self.detail.yview)
+        self.detail.configure(yscrollcommand=dvsb.set)
+        self.detail.pack(side='left', fill='both', expand=True)
+        dvsb.pack(side='right', fill='y')
+        self.detail.tag_configure('h', font=('Microsoft YaHei UI', 13, 'bold'), foreground='#111827', spacing3=4)
+        self.detail.tag_configure('h2', font=('Microsoft YaHei UI', 10, 'bold'), foreground='#374151')
+        self.detail.tag_configure('plain', foreground='#111827')
+        self.detail.tag_configure('dim', foreground='#6b7280')
+        self.detail.tag_configure('ok', foreground=TEXT_COLOR['ok'])
+        self.detail.tag_configure('info', foreground=TEXT_COLOR['info'])
+        self.detail.tag_configure('warn', foreground=TEXT_COLOR['warn'])
+        self.detail.tag_configure('danger', foreground=TEXT_COLOR['danger'])
+        self.detail.tag_configure('v_clean', font=('Microsoft YaHei UI', 11, 'bold'), foreground=VERDICT_COLOR['clean'])
+        self.detail.tag_configure('v_warn', font=('Microsoft YaHei UI', 11, 'bold'), foreground=VERDICT_COLOR['warn'])
+        self.detail.tag_configure('v_danger', font=('Microsoft YaHei UI', 11, 'bold'), foreground=VERDICT_COLOR['danger'])
+        bottom = tk.Frame(r, bg=BG)
+        bottom.pack(fill='x', padx=14, pady=(0, 10))
+        tk.Label(bottom, text=tr('期望哈希 (MD5 / SHA1 / SHA256):'), font=('Microsoft YaHei UI', 9), bg=BG, fg='#374151').pack(side='left')
+        self.menu_var = tk.BooleanVar(value=False)
+        self.menu_chk = tk.Checkbutton(bottom, text=tr('资源管理器右键菜单'), variable=self.menu_var, command=self._toggle_menu, font=('Microsoft YaHei UI', 9), bg=BG, fg='#374151', activebackground=BG, selectcolor=CARD, cursor='hand2')
+        self.menu_chk.pack(side='right')
+        tk.Button(bottom, text=tr('核对哈希'), command=self._check_hash, font=('Microsoft YaHei UI', 9), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=12, pady=4, cursor='hand2').pack(side='right', padx=(0, 8))
+        self.hash_entry = tk.Entry(bottom, font=('Consolas', 10), relief='solid', bd=1)
+        self.hash_entry.pack(side='left', fill='x', expand=True, padx=8, ipady=3)
+        if not shellmenu.available():
+            self.menu_chk.configure(state='disabled', text=tr('右键菜单（仅 Windows）'))
+        else:
+            try:
+                self.menu_var.set(shellmenu.is_installed())
+            except Exception:
+                pass
+        if HAS_DND and hasattr(r, 'drop_target_register'):
+            for w in (r, self.tree, self.detail):
+                try:
+                    w.drop_target_register(DND_FILES)
+                    w.dnd_bind('<<Drop>>', self._on_drop)
+                except Exception:
+                    pass
+
+    def _show_text_window(self, title, heading, text, save_label=None, save_handler=None):
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.geometry('760x520')
+        win.configure(bg=BG)
+        tk.Label(win, text=heading, font=('Microsoft YaHei UI', 11, 'bold'), bg=BG, fg='#111827', anchor='w', justify='left').pack(fill='x', padx=14, pady=(12, 6))
+        box = tk.Text(win, wrap='word', font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', relief='flat', padx=10, pady=8)
+        sb = ttk.Scrollbar(win, orient='vertical', command=box.yview)
+        box.configure(yscrollcommand=sb.set)
+        box.insert('1.0', text)
+        box.configure(state='disabled')
+        box.pack(side='top', fill='both', expand=True, padx=14)
+        btns = tk.Frame(win, bg=BG)
+        btns.pack(fill='x', padx=14, pady=10)
+        if save_label and save_handler:
+            tk.Button(btns, text=save_label, command=save_handler, font=('Microsoft YaHei UI', 10), bg='#2563eb', fg='white', activebackground='#1d4ed8', activeforeground='white', relief='flat', padx=14, pady=5, cursor='hand2').pack(side='left')
+        tk.Button(btns, text=tr('关闭'), command=win.destroy, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=14, pady=5, cursor='hand2').pack(side='right')
+        return win
+
+    def _paste_screenshot(self):
+        try:
+            from PIL import ImageGrab
+        except Exception:
+            messagebox.showinfo(tr('提示'), tr('未安装 Pillow，无法读取剪贴板图片'))
+            return
+        try:
+            data = ImageGrab.grabclipboard()
+        except Exception as e:
+            messagebox.showinfo(tr('提示'), tr('当前系统或环境不支持读取剪贴板图片: ') + f'{e}')
+            return
+        if data is None:
+            messagebox.showinfo(tr('提示'), tr('剪贴板里没有图片或图片文件'))
+            return
+        if isinstance(data, list):
+            added = 0
+            for p in data:
+                if isinstance(p, str) and os.path.isfile(p):
+                    self.add_file(p)
+                    added += 1
+            if not added:
+                messagebox.showinfo(tr('提示'), tr('剪贴板里没有可用的图片文件'))
+            return
+        try:
+            import tempfile
+            import time
+            tmpdir = os.path.join(tempfile.gettempdir(), 'filetruth_clip')
+            os.makedirs(tmpdir, exist_ok=True)
+            stamp = time.strftime('%Y%m%d_%H%M%S') + '_' + f'{int(time.time() * 1000) % 1000:03d}'
+            out = os.path.join(tmpdir, 'clip_' + stamp + '.png')
+            if getattr(data, 'mode', '') == 'RGBA':
+                data.save(out, 'PNG')
+            else:
+                data.convert('RGB').save(out, 'PNG')
+        except Exception as e:
+            messagebox.showerror(tr('粘贴失败'), str(e))
+            return
+        self.add_file(out)
+        self._set_status(tr('已从剪贴板粘贴截图并加入分析'))
+
+    def _show_heatmap(self):
+        path = self._current_path()
+        if not path:
+            messagebox.showinfo(tr('提示'), tr('请先在列表里选中一张图片'))
+            return
+        rep = self.reports.get(path)
+        if rep is None:
+            messagebox.showinfo(tr('提示'), tr('请等待分析完成后再查看热力图'))
+            return
+        if rep.kind not in ('jpeg', 'png', 'webp', 'bmp'):
+            messagebox.showinfo(tr('提示'), tr('热力图仅支持 JPEG/PNG/WebP/BMP 图片'))
+            return
+        try:
+            import shutil
+            import tempfile
+            from .screenshot_check import render_heatmap
+            outdir = os.path.join(tempfile.gettempdir(), 'filetruth_heatmap')
+            os.makedirs(outdir, exist_ok=True)
+            out = os.path.join(outdir, os.path.splitext(os.path.basename(path))[0] + '_heatmap.png')
+            stats = render_heatmap(path, out, kind=rep.kind)
+        except Exception as e:
+            messagebox.showerror(tr('生成热力图失败'), str(e))
+            return
+        win = tk.Toplevel(self.root)
+        win.title(tr('截图热力图 · ') + os.path.basename(path))
+        win.configure(bg=BG)
+        tip = tr('暖色（黄/红）表示该区域局部纹理或重压缩误差更异常，蓝/黑为低差异。热力图只是线索，不是绝对鉴定。')
+        nreg = len(stats.get('regions') or [])
+        tk.Label(win, text=tip + tr('  异常区域数: ') + str(nreg), font=('Microsoft YaHei UI', 10), bg=BG, fg='#374151', anchor='w', justify='left', wraplength=860).pack(fill='x', padx=14, pady=(12, 6))
+        try:
+            photo = tk.PhotoImage(file=out)
+            max_w, max_h = 880, 600
+            factor = max(1, int(max(stats.get('width', 1) / float(max_w), stats.get('height', 1) / float(max_h)) + 0.999))
+            if factor > 1:
+                photo = photo.subsample(factor, factor)
+            lbl = tk.Label(win, image=photo, bg='#111827')
+            lbl.image = photo
+            lbl.pack(padx=14, pady=4)
+        except Exception as e:
+            tk.Label(win, text=tr('预览加载失败，但热力图文件已生成: ') + out + ' (' + str(e) + ')', font=('Microsoft YaHei UI', 9), bg=BG, fg='#b45309', wraplength=860, justify='left').pack(padx=14, pady=6)
+        btns = tk.Frame(win, bg=BG)
+        btns.pack(fill='x', padx=14, pady=10)
+        def save_heat():
+            dst = filedialog.asksaveasfilename(title=tr('保存热力图'), defaultextension='.png', filetypes=[(tr('PNG 图片'), '*.png')], initialfile=os.path.splitext(os.path.basename(path))[0] + '_heatmap.png')
+            if not dst:
+                return
+            try:
+                shutil.copyfile(out, dst)
+                self._set_status(tr('热力图已保存: ') + os.path.basename(dst))
+            except Exception as e:
+                messagebox.showerror(tr('保存失败'), str(e))
+        tk.Button(btns, text=tr('保存为 PNG…'), command=save_heat, font=('Microsoft YaHei UI', 10), bg='#2563eb', fg='white', activebackground='#1d4ed8', activeforeground='white', relief='flat', padx=14, pady=5, cursor='hand2').pack(side='left')
+        tk.Button(btns, text=tr('关闭'), command=win.destroy, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=14, pady=5, cursor='hand2').pack(side='right')
+
+    def _compare_folders(self):
+        a = filedialog.askdirectory(title=tr('选择文件夹 A（旧版本或基准）'))
+        if not a:
+            return
+        b = filedialog.askdirectory(title=tr('选择文件夹 B（新版本或待核对）'))
+        if not b:
+            return
+        self._set_status(tr('正在对比文件夹…'))
+        self.root.update_idletasks()
+        try:
+            from .tree_compare import compare_trees, export_tree_compare_html, render_tree_compare
+            res = compare_trees(a, b)
+        except Exception as e:
+            self._set_status(tr('就绪'))
+            messagebox.showerror(tr('文件夹对比失败'), str(e))
+            return
+        text = render_tree_compare(res)
+        heading = tr('文件夹 A: ') + res['a'] + chr(10) + tr('文件夹 B: ') + res['b']
+        def save_html():
+            dst = filedialog.asksaveasfilename(title=tr('导出文件夹对比报告'), defaultextension='.html', filetypes=[(tr('HTML 报告'), '*.html')], initialfile='filetruth_tree_compare.html')
+            if not dst:
+                return
+            try:
+                export_tree_compare_html(res, dst)
+                messagebox.showinfo(tr('导出完成'), tr('已导出文件夹对比报告:') + chr(10) + dst)
+            except Exception as e:
+                messagebox.showerror(tr('导出失败'), str(e))
+        self._show_text_window(tr('文件夹对比结果'), heading, text, tr('导出 HTML…'), save_html)
+        self._set_status(tr('文件夹对比完成'))
+
+    def _open_history(self):
+        try:
+            from .history import diff_latest, list_scans, record_scan, render_diff
+        except Exception as e:
+            messagebox.showerror(tr('历史台账'), str(e))
+            return
+        win = tk.Toplevel(self.root)
+        win.title(tr('文件历史台账'))
+        win.geometry('900x620')
+        win.configure(bg=BG)
+        tk.Label(win, text=tr('本地文件历史台账'), font=('Microsoft YaHei UI', 13, 'bold'), bg=BG, fg='#111827').pack(anchor='w', padx=14, pady=(12, 2))
+        tk.Label(win, text=tr('记录文件夹快照（保存每个文件的 SHA256 与结构事实），之后可对比当前文件夹，查看某个文件何时变了什么。'), font=('Microsoft YaHei UI', 9), bg=BG, fg='#6b7280', wraplength=860, justify='left').pack(anchor='w', padx=14, pady=(0, 8))
+        bar = tk.Frame(win, bg=BG)
+        bar.pack(fill='x', padx=14, pady=(0, 8))
+        cols = ('id', 'time', 'root', 'count')
+        tree = ttk.Treeview(win, columns=cols, show='headings', height=9, selectmode='browse')
+        tree.heading('id', text='#')
+        tree.heading('time', text=tr('记录时间'))
+        tree.heading('root', text=tr('文件夹'))
+        tree.heading('count', text=tr('文件数'))
+        tree.column('id', width=45, anchor='center')
+        tree.column('time', width=145, anchor='w')
+        tree.column('root', width=560, anchor='w')
+        tree.column('count', width=65, anchor='e')
+        tree.pack(fill='x', padx=14)
+        out = tk.Text(win, wrap='word', font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', relief='flat', padx=10, pady=8)
+        sb = ttk.Scrollbar(win, orient='vertical', command=out.yview)
+        out.configure(yscrollcommand=sb.set)
+        out.pack(fill='both', expand=True, padx=14, pady=8)
+        def write_out(t):
+            out.configure(state='normal')
+            out.delete('1.0', 'end')
+            out.insert('1.0', t)
+            out.configure(state='disabled')
+        def refresh():
+            for iid in tree.get_children():
+                tree.delete(iid)
+            try:
+                for sc in list_scans():
+                    tree.insert('', 'end', values=(sc['id'], sc['ts'], sc['root'], sc['file_count']))
+            except Exception as e:
+                write_out(tr('读取台账失败: ') + str(e))
+        def do_record():
+            folder = filedialog.askdirectory(title=tr('选择要记录快照的文件夹'), parent=win)
+            if not folder:
+                return
+            win.configure(cursor='watch')
+            win.update_idletasks()
+            try:
+                info = record_scan(folder)
+                refresh()
+                write_out(tr('已记录快照 #') + f"{info['id']}" + tr('：') + info['root'] + tr('（') + f"{info['file_count']}" + tr(' 个文件，') + info['ts'] + tr('）'))
+            except Exception as e:
+                write_out(tr('记录快照失败: ') + str(e))
+            finally:
+                win.configure(cursor='')
+        def do_diff():
+            folder = filedialog.askdirectory(title=tr('选择要对比当前状态的文件夹'), parent=win)
+            if not folder:
+                return
+            win.configure(cursor='watch')
+            win.update_idletasks()
+            try:
+                res = diff_latest(folder)
+                if res is None:
+                    write_out(tr('该文件夹还没有历史快照，请先点击「记录快照」'))
+                else:
+                    write_out(render_diff(res))
+            except Exception as e:
+                write_out(tr('历史对比失败: ') + str(e))
+            finally:
+                win.configure(cursor='')
+        tk.Button(bar, text=tr('记录快照…'), command=do_record, font=('Microsoft YaHei UI', 10), bg='#2563eb', fg='white', activebackground='#1d4ed8', activeforeground='white', relief='flat', padx=12, pady=5, cursor='hand2').pack(side='left')
+        tk.Button(bar, text=tr('对比当前状态…'), command=do_diff, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=12, pady=5, cursor='hand2').pack(side='left', padx=(8, 0))
+        tk.Button(bar, text=tr('刷新'), command=refresh, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=12, pady=5, cursor='hand2').pack(side='left', padx=(8, 0))
+        tk.Button(bar, text=tr('关闭'), command=win.destroy, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=12, pady=5, cursor='hand2').pack(side='right')
+        refresh()
+
+    def _set_status(self, text):
+        self.status.configure(text=text)
+
+    def _pick_files(self):
+        paths = filedialog.askopenfilenames(title=tr('选择要检测的文件'))
+        for p in paths:
+            self.add_file(p)
+
+    def _pick_folder(self):
+        folder = filedialog.askdirectory(title=tr('选择要扫描的文件夹（递归扫描）'))
+        if folder:
+            self.add_path(folder)
+
+    def _on_drop(self, event):
+        try:
+            paths = self.root.tk.splitlist(event.data)
+        except Exception:
+            paths = str(event.data).split()
+        for p in paths:
+            p = p.strip('{}')
+            self.add_path(p)
+        return event.action if hasattr(event, 'action') else None
+
+    def add_path(self, path):
+        path = os.path.abspath(path)
+        if os.path.isdir(path):
+            try:
+                files = collect_files([path], recursive=True)
+            except Exception:
+                files = []
+            if not files:
+                self._set_status(tr('文件夹里没有可扫描的文件'))
+                return
+            for fp in files:
+                self.add_file(fp)
+            self._set_status(tr('已加入文件夹 ') + f'{os.path.basename(path)}' + tr('：') + f'{len(files)}' + tr(' 个文件'))
+        elif os.path.isfile(path):
+            self.add_file(path)
+
+    def add_file(self, path):
+        path = os.path.abspath(path)
+        if path in self.path_to_iid:
+            iid = self.path_to_iid[path]
+            self.tree.selection_set(iid)
+            self.tree.see(iid)
+            return
+        self.counter += 1
+        iid = f'row{self.counter}'
+        try:
+            size = os.path.getsize(path)
+            size_txt = human_size(size)
+        except Exception:
+            size_txt = '?'
+        self.path_to_iid[path] = iid
+        self.iid_to_path[iid] = path
+        self.tree.insert('', 'end', iid=iid, values=(os.path.basename(path), tr('分析中…'), tr('…'), size_txt), tags=('pending',))
+        self._set_status(tr('正在分析: ') + f'{os.path.basename(path)}')
+        self.tasks.put(path)
+
+    def _worker_loop(self):
+        while True:
+            path = self.tasks.get()
+            if path is None:
+                return
+            try:
+                rep = analyze_file(path)
+                self.queue.put(('done', path, rep))
+            except Exception as e:
+                self.queue.put(('error', path, f'{type(e).__name__}: {e}'))
+
+    def _poll(self):
+        changed = False
+        try:
+            while True:
+                kind, path, payload = self.queue.get_nowait()
+                iid = self.path_to_iid.get(path)
+                if iid is None:
+                    continue
+                if kind == 'done':
+                    rep = payload
+                    self.reports[path] = rep
+                    self.tree.item(iid, values=(os.path.basename(path), rep.kind_label, VERDICT_LABEL[rep.verdict], human_size(rep.size)), tags=(rep.verdict,))
+                    if not self.tree.selection():
+                        self.tree.selection_set(iid)
+                        self._on_select(None)
+                else:
+                    self.tree.item(iid, values=(os.path.basename(path), tr('分析失败'), tr('错误'), human_size(os.path.getsize(path)) if os.path.exists(path) else '?'), tags=('danger',))
+                    self._set_status(tr('分析失败: ') + f'{os.path.basename(path)}')
+                changed = True
+        except queue.Empty:
+            pass
+        if changed:
+            self._set_status(tr('已分析 ') + f'{len(self.reports)}' + tr(' 个文件'))
+        self.root.after(80, self._poll)
+
+    def _current_path(self):
+        sel = self.tree.selection()
+        if not sel:
+            return None
+        return self.iid_to_path.get(sel[0])
+
+    def _on_select(self, event=None):
+        path = self._current_path()
+        if not path:
+            return
+        rep = self.reports.get(path)
+        if rep is None:
+            self._write_detail([(tr('正在分析，请稍候…\n'), 'dim')])
+            return
+        self._write_detail(render_segments(rep))
+
+    def _write_detail(self, segs):
+        self.detail.configure(state='normal')
+        self.detail.delete('1.0', 'end')
+        for text, tag in segs:
+            self.detail.insert('end', text, tag)
+        self.detail.configure(state='disabled')
+        self.detail.yview_moveto(0)
+
+    def _append_detail(self, segs):
+        self.detail.configure(state='normal')
+        self.detail.insert('end', '\n')
+        for text, tag in segs:
+            self.detail.insert('end', text, tag)
+        self.detail.configure(state='disabled')
+        self.detail.see('end')
+
+    def _check_hash(self):
+        path = self._current_path()
+        rep = self.reports.get(path) if path else None
+        if rep is None:
+            messagebox.showinfo(tr('提示'), tr('请先选择一个已分析完成的文件'))
+            return
+        expected = self.hash_entry.get().strip()
+        if not expected:
+            messagebox.showinfo(tr('提示'), tr('请先把官方或原始文件的哈希值粘贴到输入框'))
+            return
+        lvl, title, detail = compare_with_hash(rep, expected)
+        segs = [(tr('\n—— 哈希核对 ——\n'), 'h2'), (f'[{title}] {detail}\n', lvl)]
+        self._append_detail(segs)
+        self._set_status(title)
+
+    def _copy_sha(self):
+        path = self._current_path()
+        rep = self.reports.get(path) if path else None
+        if rep is None:
+            messagebox.showinfo(tr('提示'), tr('请先选择文件'))
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(rep.hashes.get('sha256', ''))
+        self._set_status(tr('SHA256 已复制到剪贴板'))
+
+    def _pick_compare(self):
+        path = self._current_path()
+        if not path:
+            messagebox.showinfo(tr('提示'), tr('请先在列表里选中一个文件'))
+            return
+        other = filedialog.askopenfilename(title=tr('选择用于比对的另一个文件'))
+        if not other:
+            return
+        try:
+            res = compare_files(path, other)
+        except Exception as e:
+            messagebox.showerror(tr('比对失败'), str(e))
+            return
+        text = render_compare(res)
+        segs = [(tr('\n—— 与 {} 比对 ——\n').format(os.path.basename(other)), 'h2'), (text + '\n', 'ok' if res['same'] else 'danger')]
+        self._append_detail(segs)
+        messagebox.showinfo(tr('比对结果'), text)
+
+    def _export_report(self):
+        if not self.reports:
+            messagebox.showinfo(tr('提示'), tr('还没有分析完成的文件'))
+            return
+        out = filedialog.asksaveasfilename(title=tr('导出报告'), defaultextension='.html', filetypes=[(tr('HTML 报告'), '*.html'), (tr('CSV 表格'), '*.csv')], initialfile='filetruth_report.html')
+        if not out:
+            return
+        try:
+            if out.lower().endswith('.csv'):
+                export_csv(list(self.reports.values()), out)
+            else:
+                export_html(list(self.reports.values()), out)
+        except Exception as e:
+            messagebox.showerror(tr('导出失败'), str(e))
+            return
+        messagebox.showinfo(tr('导出完成'), tr('已导出 ') + f'{len(self.reports)}' + tr(' 个文件的报告:\n') + f'{out}')
+        self._set_status(tr('报告已导出: ') + f'{os.path.basename(out)}')
+
+    def _verify_manifest_file(self):
+        mf = filedialog.askopenfilename(title=tr('选择哈希清单（sha256sum / Get-FileHash 文本）'), filetypes=[(tr('哈希清单'), '*.txt *.sha256 *.md5 *.sha1'), (tr('所有文件'), '*.*')])
+        if not mf:
+            return
+        try:
+            res = verify_manifest(mf)
+        except Exception as e:
+            messagebox.showerror(tr('核对失败'), str(e))
+            return
+        s = res['summary']
+        segs = [(tr('\n—— 哈希清单核对: {} ——\n').format(os.path.basename(mf)), 'h2'), (tr('共 ') + f"{len(res['entries'])}" + tr(' 条：一致 ') + f"{s['ok']}" + tr('，不一致 ') + f"{s['mismatch']}" + tr('，缺失 ') + f"{s['missing']}" + tr('，格式错误 ') + f"{s['bad_format']}" + '\n', 'dim')]
+        for e in res['entries'][:300]:
+            tag = 'ok' if e['status'] == 'ok' else 'danger' if e['status'] == 'mismatch' else 'warn'
+            line = f"[{MANIFEST_LABEL.get(e['status'], e['status'])}] {e['name']}\n"
+            if e['status'] == 'mismatch':
+                line += tr('        期望 ') + f"{e['expected']}" + tr('\n        实际 ') + f"{e['actual']}" + '\n'
+            segs.append((line, tag))
+        self._append_detail(segs)
+        self._set_status(tr('清单核对: 一致 ') + f"{s['ok']}" + tr(' / 不一致 ') + f"{s['mismatch']}" + tr(' / 缺失 ') + f"{s['missing']}")
+        messagebox.showinfo(tr('核对结果'), tr('清单共 ') + f"{len(res['entries'])}" + tr(' 条\n一致 ') + f"{s['ok']}" + tr('，不一致 ') + f"{s['mismatch']}" + tr('，缺失 ') + f"{s['missing']}" + tr('，格式错误 ') + f"{s['bad_format']}")
+
+    def _toggle_menu(self):
+        want = bool(self.menu_var.get())
+        try:
+            if want:
+                shellmenu.install()
+            else:
+                shellmenu.uninstall()
+        except Exception as e:
+            self.menu_var.set(not want)
+            messagebox.showerror(tr('右键菜单'), str(e))
+            return
+        self._set_status(tr('右键菜单已开启') if want else tr('右键菜单已关闭'))
+
+    def _clear(self):
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+        self.reports.clear()
+        self.path_to_iid.clear()
+        self.iid_to_path.clear()
+        self.counter = 0
+        self._write_detail([])
+        self._set_status(tr('就绪'))
+
+def main(paths=None):
+    if os.name == 'nt':
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+    root = None
+    if HAS_DND and sys.platform == 'win32':
+        try:
+            root = TkinterDnD.Tk()
+        except Exception:
+            root = None
+    if root is None:
+        root = tk.Tk()
+    try:
+        style = ttk.Style(root)
+        style.theme_use('clam')
+        style.configure('Treeview', font=('Microsoft YaHei UI', 10), rowheight=28)
+        style.configure('Treeview.Heading', font=('Microsoft YaHei UI', 9, 'bold'))
+    except Exception:
+        pass
+    app = App(root)
+    for p in paths or []:
+        app.add_path(p)
+    root.mainloop()
+    return 0
+if __name__ == '__main__':
+    main()

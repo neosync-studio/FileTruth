@@ -1,0 +1,11 @@
+.venv/
+.pylibs310/
+__pycache__/
+*.pyc
+*.pyo
+samples/
+report.html
+report.csv
+filetruth_report.html
+.DS_Store
+Thumbs.db

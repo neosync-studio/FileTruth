@@ -1,0 +1,140 @@
+from .i18n import tr
+
+import io
+import struct
+import zipfile
+from xml.etree import ElementTree as ET
+from .model import Report
+from .util import human_size
+EXEC_EXTS = ('.exe', '.dll', '.scr', '.com', '.pif', '.bat', '.cmd', '.vbs', '.vbe', '.jse', '.ps1', '.hta', '.msi', '.lnk', '.cpl', '.reg')
+
+def _office_meta(report, zf, names):
+    lower = [n.lower() for n in names]
+    macros = [n for n in names if n.lower().endswith('vbaproject.bin')]
+    if macros:
+        report.add('warn', tr('文档包含 VBA 宏工程 (vbaProject.bin)'), tr('打开文档时可能执行宏代码，除非确认来源否则不要启用宏'))
+    embeds = [n for n in names if '/embeddings/' in n.lower()]
+    if embeds:
+        report.add('info', tr('文档内嵌了 ') + f'{len(embeds)}' + tr(' 个对象/附件'), tr('、').join(embeds[:5]) + (tr(' 等') if len(embeds) > 5 else ''))
+    ext_links = []
+    for n in names:
+        if n.lower().endswith('.rels'):
+            try:
+                txt = zf.read(n).decode('utf-8', 'replace')
+            except Exception:
+                continue
+            if 'TargetMode="External"' in txt and 'hyperlink' not in n.lower():
+                for seg in txt.split('TargetMode="External"')[:30]:
+                    idx = seg.rfind('Target="')
+                    if idx != -1:
+                        val = seg[idx + 8:].split('"')[0]
+                        if val and val not in ext_links:
+                            ext_links.append(val)
+    if ext_links:
+        report.add('info', tr('文档引用了 ') + f'{len(ext_links)}' + tr(' 个外部链接'), tr('、').join(ext_links[:4]))
+    core = {}
+    app = {}
+    for target in ('docProps/core.xml', 'docProps/app.xml'):
+        try:
+            raw = zf.read(target)
+        except KeyError:
+            continue
+        try:
+            root = ET.fromstring(raw)
+        except Exception:
+            continue
+        vals = {}
+        for el in root.iter():
+            tag = el.tag.split('}')[-1]
+            if el.text and el.text.strip():
+                vals[tag] = el.text.strip()
+        if target.endswith('core.xml'):
+            core = vals
+        else:
+            app = vals
+    if core:
+        creator = core.get('creator', '')
+        last = core.get('lastModifiedBy', '')
+        created = core.get('created', '')
+        modified = core.get('modified', '')
+        revision = core.get('revision', '')
+        title = core.get('title', '')
+        if title:
+            report.fact(tr('文档标题'), title)
+        report.fact(tr('创建者'), creator)
+        report.fact(tr('最后修改者'), last)
+        report.fact(tr('创建时间'), created.replace('T', ' ').replace('Z', ' UTC'))
+        report.fact(tr('修改时间'), modified.replace('T', ' ').replace('Z', ' UTC'))
+        report.fact(tr('修订次数'), revision)
+        if creator and last and (creator != last):
+            report.add('info', tr('最后修改者与创建者不是同一人'), tr('创建者: ') + f'{creator}' + tr('；最后修改者: ') + f'{last}')
+        if created and modified and (modified > created):
+            report.add('info', tr('文档创建之后被修改过'), tr('创建 ') + f'{created[:19]}' + tr(' → 修改 ') + f'{modified[:19]}')
+    else:
+        report.fact(tr('文档属性'), tr('未找到 docProps/core.xml'))
+    if app:
+        appname = app.get('Application', '')
+        company = app.get('Company', '')
+        if appname:
+            report.fact(tr('生成软件'), appname)
+            report.add('info', tr('文档由 ') + f'{appname}' + tr(' 生成/保存'))
+        if company:
+            report.fact(tr('公司'), company)
+
+def analyze_zip(report, path, data, kind):
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except Exception as e:
+        report.add('danger', tr('ZIP 结构损坏，无法正常打开'), f'{type(e).__name__}: {e}')
+        return
+    with zf:
+        infos = zf.infolist()
+        names = [i.filename for i in infos]
+        report.fact(tr('压缩包条目数'), len(infos))
+        bad = None
+        try:
+            bad = zf.testzip()
+        except Exception:
+            bad = tr('(校验异常)')
+        if bad:
+            report.add('warn', tr('压缩包内有文件的 CRC 校验失败'), tr('首个出错文件: ') + f'{bad}' + tr('；内容损坏或被改动'))
+        else:
+            report.add('ok', tr('压缩包内全部文件 CRC 校验通过'))
+        total = sum((i.file_size for i in infos))
+        comp = sum((i.compress_size for i in infos)) or 1
+        report.fact(tr('解压后总大小'), human_size(total))
+        if total > 50 * 1024 * 1024 and total / comp > 100:
+            report.add('warn', tr('压缩比异常高，疑似压缩炸弹'), f'{human_size(comp)}' + tr(' 解压后达 ') + f'{human_size(total)}')
+        susp = [n for n in names if n.lower().endswith(EXEC_EXTS)]
+        if susp:
+            report.add('info', tr('压缩包内含 ') + f'{len(susp)}' + tr(' 个可执行/脚本类文件'), tr('、').join(susp[:6]) + (tr(' 等') if len(susp) > 6 else ''))
+        if zf.comment:
+            report.add('info', tr('压缩包带有注释'), zf.comment.decode('utf-8', 'replace')[:160])
+        if kind in ('docx', 'xlsx', 'pptx'):
+            _office_meta(report, zf, names)
+        elif kind in ('zip', 'apk', 'jar'):
+            for n in names[:200]:
+                low = n.lower()
+                if low.endswith('.apk') and kind == 'zip':
+                    report.add('info', tr('压缩包内含 APK 安装包'), n)
+                if kind == 'jar' and low == 'meta-inf/manifest.mf':
+                    try:
+                        txt = zf.read(n).decode('utf-8', 'replace')[:300]
+                        report.fact('JAR Manifest', txt.replace('\r', '').replace('\n', ' | ')[:200])
+                    except Exception:
+                        pass
+    pos = data.rfind(b'PK\x05\x06')
+    if pos != -1 and pos + 22 <= len(data):
+        clen = struct.unpack('<H', data[pos + 20:pos + 22])[0]
+        end = pos + 22 + clen
+        if end < len(data):
+            tail = data[end:]
+            report.add('warn', tr('压缩包末尾附加了 ') + f'{len(tail)}' + tr(' 字节额外数据'), tr('正常 ZIP 不应在结束记录后还有数据，可能被拼接了其他文件'))
+
+def analyze_ole(report, data, path):
+    report.add('info', tr('旧版 OLE 复合文档（.doc / .xls / .ppt / .msi 之一）'))
+    vba = '_VBA_PROJECT'.encode('utf-16le') in data or '_VBA_PROJECT'.encode('ascii') in data
+    if vba:
+        report.add('warn', tr('疑似包含 VBA 宏工程'), tr('检测到 _VBA_PROJECT 流名，打开时可能执行宏'))
+    if data[:8] == b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1':
+        report.add('ok', tr('OLE 文件头正常'))
