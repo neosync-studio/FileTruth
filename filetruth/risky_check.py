@@ -1,5 +1,7 @@
 from .i18n import tr
 
+import html
+import ntpath
 import os
 import re
 import struct
@@ -163,7 +165,7 @@ def analyze_lnk(report, data, path):
         return
     low_t = target.lower()
     low_a = args.lower()
-    base = os.path.basename(low_t.replace('/', '\\'))
+    base = ntpath.basename(low_t.replace('/', '\\').strip('"\''))
     danger_reasons = []
     warn_reasons = []
     if base in _HIGH_RISK_PROXIES:
@@ -190,6 +192,13 @@ def analyze_lnk(report, data, path):
         report.add('info', tr('快捷方式目标结构正常'), tr('如非本人创建，点击前请核对目标程序是否为可信软件'))
 
 
+def _strip_matching_quotes(v):
+    v = (v or '').strip()
+    while len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+        v = v[1:-1].strip()
+    return v
+
+
 def analyze_url(report, data, path):
     text = _decode_text(data)
     vals = {}
@@ -204,6 +213,8 @@ def analyze_url(report, data, path):
         if section == '[internetshortcut]' and '=' in s:
             k, v = s.split('=', 1)
             vals[k.strip().lower()] = v.strip()
+    for k in list(vals.keys()):
+        vals[k] = _strip_matching_quotes(vals[k])
     url = vals.get('url', '')
     if not url:
         report.add('warn', tr('Internet 快捷方式缺少 URL 字段'), tr('可能是伪造或损坏的 .url 文件'))
@@ -345,24 +356,134 @@ def analyze_script(report, data, path, is_hta=False):
         report.add('warn', tr('可执行脚本文件'), tr('扩展名 ') + f'{ext}' + tr(' 会被系统脚本宿主执行；即使内容看起来简单，也应确认来源后再打开'))
 
 
+def _html_parse_tag(text, start):
+    n = len(text)
+    i = start + 1
+    j = i
+    while j < n and (text[j].isalnum() or text[j] in ':-_'):
+        j += 1
+    name = text[i:j].lower()
+    attrs = {}
+    k = j
+    while k < n:
+        while k < n and text[k] in ' \t\r\n\f/':
+            k += 1
+        if k >= n or text[k] == '>':
+            break
+        m = re.match(r'([A-Za-z_:][-A-Za-z0-9_:.]*)\s*(?:=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'<>`]+)))?', text[k:])
+        if not m:
+            k += 1
+            continue
+        aname = m.group(1).lower()
+        if m.group(2) is not None:
+            aval = m.group(2)
+        elif m.group(3) is not None:
+            aval = m.group(3)
+        elif m.group(4) is not None:
+            aval = m.group(4)
+        else:
+            aval = None
+        if aname not in attrs:
+            attrs[aname] = aval
+        k += len(m.group(0))
+        if len(m.group(0)) == 0:
+            k += 1
+    end = text.find('>', k)
+    if end < 0:
+        end = n
+    return name, attrs, end + 1
+
+
+def _html_is_external_url(val):
+    v = html.unescape(val or '').strip()
+    v = re.sub(r'[\x00-\x20]+', '', v).lower()
+    return v.startswith('http://') or v.startswith('https://') or v.startswith('//')
+
+
+def _html_is_script_scheme(val):
+    v = html.unescape(val or '')
+    v = re.sub(r'[\x00-\x20]+', '', v).lower()
+    return v.startswith('javascript:') or v.startswith('vbscript:')
+
+
 def analyze_html(report, data, path):
     text = _decode_text(data)
-    low = text.lower()
+    clean = re.sub(r'<!--.*?-->', ' ', text, flags=re.S)
+    clean = re.sub(r'<!--.*$', ' ', clean, flags=re.S)
+    low = clean.lower()
     issues = []
     danger = []
-    if re.search(r'<script\b', low):
+    has_script = False
+    has_event = False
+    has_iframe = False
+    external_form = False
+    meta_refresh = False
+    dynamic = False
+    script_scheme = False
+    i = 0
+    n = len(clean)
+    while i < n:
+        lt = clean.find('<', i)
+        if lt < 0:
+            break
+        if not lt + 1 < n:
+            break
+        nxt = clean[lt + 1]
+        if nxt in ('!', '?') or clean.startswith('</', lt):
+            gt = clean.find('>', lt + 1)
+            i = n if gt < 0 else gt + 1
+            continue
+        if not (nxt.isalpha()):
+            i = lt + 1
+            continue
+        name, attrs, tag_end = _html_parse_tag(clean, lt)
+        if name == 'script':
+            has_script = True
+            close = re.search(r'</script\s*>', clean[tag_end:], re.I)
+            content_end = tag_end + close.start() if close else n
+            script_body = clean[tag_end:content_end].lower()
+            if re.search(r'(eval\s*\(|atob\s*\(|unescape\s*\(|document\.write\s*\()', script_body):
+                dynamic = True
+            i = tag_end + close.end() if close else n
+            continue
+        if name == 'style':
+            close = re.search(r'</style\s*>', clean[tag_end:], re.I)
+            i = tag_end + close.end() if close else n
+            continue
+        if name == 'iframe':
+            has_iframe = True
+        if name == 'meta':
+            he = (attrs.get('http-equiv') or '').strip().lower()
+            if he == 'refresh' or (attrs.get('content') and re.search(r'\burl\s*=', attrs.get('content') or '', re.I) and he == 'refresh'):
+                meta_refresh = True
+        for aname, aval in attrs.items():
+            if aname.startswith('on') and len(aname) > 2 and aval is not None:
+                has_event = True
+                if re.search(r'(eval\s*\(|atob\s*\(|unescape\s*\(|document\.write\s*\()', (aval or '').lower()):
+                    dynamic = True
+            if aname in ('href', 'src', 'action', 'formaction') and aval is not None:
+                if _html_is_script_scheme(aval):
+                    script_scheme = True
+                if aname == 'action' and _html_is_external_url(aval):
+                    external_form = True
+                if aname == 'formaction' and _html_is_external_url(aval):
+                    external_form = True
+        i = tag_end
+    if has_script:
         issues.append(tr('包含 <script> 脚本'))
-    if re.search(r'\son[a-z]+\s*=', low):
+    if has_event:
         issues.append(tr('包含内联事件处理器 (on...=)'))
-    if re.search(r'<iframe\b', low):
+    if has_iframe:
         issues.append(tr('包含 iframe 嵌入框架'))
-    if re.search(r'(eval\s*\(|atob\s*\(|unescape\s*\(|document\.write\s*\()', low):
+    if dynamic:
         issues.append(tr('包含动态解码/写入脚本'))
-    if re.search(r'<form\b[^>]*action\s*=\s*["\']?https?://', low):
+    if external_form:
         danger.append(tr('表单把内容提交到外部地址'))
-    if re.search(r'<meta[^>]+http-equiv\s*=\s*["\']?refresh', low):
+    if script_scheme:
+        danger.append(tr('链接或表单动作使用 javascript:/vbscript: 伪协议'))
+    if meta_refresh:
         issues.append(tr('包含自动跳转 (meta refresh)'))
-    urls = re.findall(r'https?://[^\s\'"<>]+', text, re.I)
+    urls = re.findall(r'https?://[^\s\'"<>]+', clean, re.I)
     if urls:
         report.fact(tr('网页外链数量'), len(set(urls)))
         report.fact(tr('网页外链示例'), '  '.join(list(dict.fromkeys(urls))[:3]))
@@ -372,7 +493,6 @@ def analyze_html(report, data, path):
         report.add('warn', tr('网页文件包含脚本或跳转特征'), tr('；').join(issues[:6]) + tr('。若是陌生人发来的“订单/发票/通知.html”，请勿在其中输入账号密码或授权'))
     else:
         report.add('info', tr('网页文件结构简单'), tr('未发现脚本、表单外发或自动跳转；但仍需确认来源'))
-
 
 def _iso_parse(data, max_entries=300):
     names = []

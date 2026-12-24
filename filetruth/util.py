@@ -13,6 +13,15 @@ def human_size(n):
     return f"{v:.2f} {units[i]}"
 
 
+def safe_display_text(value):
+    if not isinstance(value, str):
+        return value
+    try:
+        return value.encode('utf-8', 'surrogateescape').decode('utf-8', 'replace')
+    except Exception:
+        return value.encode('utf-8', 'replace').decode('utf-8', 'replace')
+
+
 def compute_hashes(path):
     md5 = hashlib.md5()
     sha1 = hashlib.sha1()

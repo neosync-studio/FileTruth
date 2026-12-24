@@ -4,7 +4,7 @@ import hashlib
 import html
 import os
 from .batch import collect_files
-from .util import human_size
+from .util import human_size, safe_display_text
 
 STATUS_LABEL = {
     'same': tr('相同'),
@@ -52,16 +52,17 @@ def compare_trees(root_a, root_b, compute_diff=True):
     summary = {'same': 0, 'modified': 0, 'meta_only': 0, 'only_a': 0, 'only_b': 0}
     names = sorted(set(fa) | set(fb))
     for rel in names:
+        disp_rel = safe_display_text(rel)
         pa = fa.get(rel)
         pb = fb.get(rel)
         if pa is not None and pb is None:
             st = os.stat(pa)
-            entries.append(_entry(rel, 'only_a', pa=pa, sa=st.st_size, ha=_sha256(pa), ma=st.st_mtime))
+            entries.append(_entry(disp_rel, 'only_a', pa=safe_display_text(pa), sa=st.st_size, ha=_sha256(pa), ma=st.st_mtime))
             summary['only_a'] += 1
             continue
         if pb is not None and pa is None:
             st = os.stat(pb)
-            entries.append(_entry(rel, 'only_b', pb=pb, sb=st.st_size, hb=_sha256(pb), mb=st.st_mtime))
+            entries.append(_entry(disp_rel, 'only_b', pb=safe_display_text(pb), sb=st.st_size, hb=_sha256(pb), mb=st.st_mtime))
             summary['only_b'] += 1
             continue
         sta = os.stat(pa)
@@ -77,17 +78,17 @@ def compare_trees(root_a, root_b, compute_diff=True):
                     fd, db = _diff_stats(pa, pb)
                 except Exception:
                     pass
-            entries.append(_entry(rel, 'modified', pa=pa, pb=pb, sa=sta.st_size, sb=stb.st_size, ha=ha, hb=hb, ma=sta.st_mtime, mb=stb.st_mtime, first_diff=fd, diff_bytes=db))
+            entries.append(_entry(disp_rel, 'modified', pa=safe_display_text(pa), pb=safe_display_text(pb), sa=sta.st_size, sb=stb.st_size, ha=ha, hb=hb, ma=sta.st_mtime, mb=stb.st_mtime, first_diff=fd, diff_bytes=db))
             summary['modified'] += 1
-        elif int(sta.st_mtime) != int(stb.st_mtime):
-            entries.append(_entry(rel, 'meta_only', pa=pa, pb=pb, sa=sta.st_size, sb=stb.st_size, ha=ha, hb=hb, ma=sta.st_mtime, mb=stb.st_mtime))
+        elif abs(float(sta.st_mtime) - float(stb.st_mtime)) > 1e-6:
+            entries.append(_entry(disp_rel, 'meta_only', pa=safe_display_text(pa), pb=safe_display_text(pb), sa=sta.st_size, sb=stb.st_size, ha=ha, hb=hb, ma=sta.st_mtime, mb=stb.st_mtime))
             summary['meta_only'] += 1
         else:
-            entries.append(_entry(rel, 'same', pa=pa, pb=pb, sa=sta.st_size, sb=stb.st_size, ha=ha, hb=hb, ma=sta.st_mtime, mb=stb.st_mtime))
+            entries.append(_entry(disp_rel, 'same', pa=safe_display_text(pa), pb=safe_display_text(pb), sa=sta.st_size, sb=stb.st_size, ha=ha, hb=hb, ma=sta.st_mtime, mb=stb.st_mtime))
             summary['same'] += 1
     order = {k: i for i, k in enumerate(STATUS_ORDER)}
     entries.sort(key=lambda e: (order.get(e['status'], 9), e['rel']))
-    return {'a': a, 'b': b, 'entries': entries, 'summary': summary}
+    return {'a': safe_display_text(a), 'b': safe_display_text(b), 'entries': entries, 'summary': summary}
 
 
 def render_tree_compare(res):

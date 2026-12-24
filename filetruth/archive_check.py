@@ -26,6 +26,11 @@ def _zip_read_limited(zf, name, limit=ZIP_MEMBER_READ_LIMIT):
     return raw
 
 
+def _clip_text(value, limit):
+    value = value or ''
+    return value if len(value) <= limit else value[:limit]
+
+
 def _office_meta(report, zf, names):
     lower = [n.lower() for n in names]
     skipped_large = False
@@ -34,7 +39,7 @@ def _office_meta(report, zf, names):
         report.add('warn', tr('文档包含 VBA 宏工程 (vbaProject.bin)'), tr('打开文档时可能执行宏代码，除非确认来源否则不要启用宏'))
     embeds = [n for n in names if '/embeddings/' in n.lower()]
     if embeds:
-        report.add('info', tr('文档内嵌了 ') + f'{len(embeds)}' + tr(' 个对象/附件'), tr('、').join(embeds[:5]) + (tr(' 等') if len(embeds) > 5 else ''))
+        report.add('info', tr('文档内嵌了 ') + f'{len(embeds)}' + tr(' 个对象/附件'), '、'.join(_clip_text(x, 200) for x in embeds[:5]) + (tr(' 等') if len(embeds) > 5 else ''))
     ext_links = []
     for n in names:
         if n.lower().endswith('.rels'):
@@ -50,11 +55,11 @@ def _office_meta(report, zf, names):
                 for seg in txt.split('TargetMode="External"')[:30]:
                     idx = seg.rfind('Target="')
                     if idx != -1:
-                        val = seg[idx + 8:].split('"')[0]
+                        val = _clip_text(seg[idx + 8:].split('"')[0], 300)
                         if val and val not in ext_links:
                             ext_links.append(val)
     if ext_links:
-        report.add('info', tr('文档引用了 ') + f'{len(ext_links)}' + tr(' 个外部链接'), tr('、').join(ext_links[:4]))
+        report.add('info', tr('文档引用了 ') + f'{len(ext_links)}' + tr(' 个外部链接'), '、'.join(ext_links[:4])[:1200])
     core = {}
     app = {}
     for target in ('docProps/core.xml', 'docProps/app.xml'):
@@ -80,12 +85,12 @@ def _office_meta(report, zf, names):
         else:
             app = vals
     if core:
-        creator = core.get('creator', '')
-        last = core.get('lastModifiedBy', '')
-        created = core.get('created', '')
-        modified = core.get('modified', '')
-        revision = core.get('revision', '')
-        title = core.get('title', '')
+        creator = _clip_text(core.get('creator', ''), 200)
+        last = _clip_text(core.get('lastModifiedBy', ''), 200)
+        created = _clip_text(core.get('created', ''), 64)
+        modified = _clip_text(core.get('modified', ''), 64)
+        revision = _clip_text(core.get('revision', ''), 32)
+        title = _clip_text(core.get('title', ''), 500)
         if title:
             report.fact(tr('文档标题'), title)
         report.fact(tr('创建者'), creator)
@@ -100,8 +105,8 @@ def _office_meta(report, zf, names):
     else:
         report.fact(tr('文档属性'), tr('未找到 docProps/core.xml'))
     if app:
-        appname = app.get('Application', '')
-        company = app.get('Company', '')
+        appname = _clip_text(app.get('Application', ''), 200)
+        company = _clip_text(app.get('Company', ''), 200)
         if appname:
             report.fact(tr('生成软件'), appname)
             report.add('info', tr('文档由 ') + f'{appname}' + tr(' 生成/保存'))
@@ -148,42 +153,66 @@ class _SliceReader(io.RawIOBase):
         return self._pos
 
 
-def _zip_eocd_valid(data, pos):
+def _zip_eocd_info(data, pos):
     if pos < 0 or pos + 22 > len(data) or data[pos:pos + 4] != b'PK\x05\x06':
-        return False
+        return None
     try:
         disk, cd_disk, n_disk, n_total, cd_size, cd_off, clen = struct.unpack('<HHHHIIH', data[pos + 4:pos + 22])
     except Exception:
-        return False
+        return None
     if pos + 22 + clen > len(data):
-        return False
+        return None
+    end = pos + 22 + clen
     if n_total == 0xFFFF or cd_size == 0xFFFFFFFF or cd_off == 0xFFFFFFFF:
         loc = pos - 20
-        return loc >= 0 and data[loc:loc + 4] == b'PK\x06\x07'
+        if loc >= 0 and data[loc:loc + 4] == b'PK\x06\x07':
+            return (end, True, None)
+        return None
     if n_total == 0 and cd_size == 0:
-        return True
+        return (end, False, pos)
+    valid_cd = False
     if cd_size <= pos and data[pos - cd_size:pos - cd_size + 4] == b'PK\x01\x02':
-        return True
-    if cd_off < pos and cd_off + cd_size <= pos and data[cd_off:cd_off + 4] == b'PK\x01\x02':
-        return True
-    return False
+        valid_cd = True
+    elif cd_off < pos and cd_off + cd_size <= pos and data[cd_off:cd_off + 4] == b'PK\x01\x02':
+        valid_cd = True
+    if not valid_cd:
+        return None
+    archive_start = pos - cd_size - cd_off
+    if archive_start < 0:
+        archive_start = None
+    return (end, n_total > 0 or cd_size > 0, archive_start)
+
+
+def _zip_eocd_valid(data, pos):
+    return _zip_eocd_info(data, pos) is not None
 
 
 def _find_zip_eocd_end(data):
     pos = 0
     found = 0
+    start0 = None
+    first_nonempty = None
+    first_empty = None
     while True:
         pos = data.find(b'PK\x05\x06', pos)
         if pos == -1:
-            return None
+            break
         found += 1
         if found > 100000:
-            return None
-        if _zip_eocd_valid(data, pos):
-            clen = struct.unpack('<H', data[pos + 20:pos + 22])[0]
-            return pos + 22 + clen
+            break
+        info = _zip_eocd_info(data, pos)
+        if info is not None:
+            end, nonempty, archive_start = info
+            if archive_start == 0:
+                if start0 is None or nonempty:
+                    start0 = (end, nonempty)
+            elif nonempty and first_nonempty is None:
+                first_nonempty = (end, nonempty)
+            elif not nonempty and first_empty is None:
+                first_empty = (end, nonempty)
         pos += 4
-
+    best = start0 or first_nonempty or first_empty
+    return best[0] if best else None
 
 def analyze_zip(report, path, data, kind):
     eocd_end = _find_zip_eocd_end(data) if data else None
@@ -212,15 +241,21 @@ def analyze_zip(report, path, data, kind):
         ratio_bomb = total > 50 * 1024 * 1024 and total / comp > 100
         if ratio_bomb:
             report.add('warn', tr('压缩比异常高，疑似压缩炸弹'), f'{human_size(comp)}' + tr(' 解压后达 ') + f'{human_size(total)}')
-        if ratio_bomb or total > ZIP_CRC_TEST_LIMIT:
+        encrypted = [i for i in infos if getattr(i, 'flag_bits', 0) & 0x1]
+        if encrypted:
+            report.add('info', tr('压缩包内含加密条目，已跳过全量 CRC 校验'), f'{len(encrypted)} ' + tr('个加密条目') + ': ' + '、'.join(names[:5]))
+        elif ratio_bomb or total > ZIP_CRC_TEST_LIMIT:
             report.add('info', tr('解压后体积较大或压缩比过高，已跳过全量 CRC 校验'), human_size(comp) + ' -> ' + human_size(total))
         else:
             bad = None
+            err = None
             try:
                 bad = zf.testzip()
-            except Exception:
-                bad = tr('(校验异常)')
-            if bad:
+            except Exception as e:
+                err = e
+            if err is not None:
+                report.add('info', tr('压缩包 CRC 校验未完成'), f'{type(err).__name__}: {err}')
+            elif bad:
                 report.add('warn', tr('压缩包内有文件的 CRC 校验失败'), tr('首个出错文件: ') + f'{bad}' + tr('；内容损坏或被改动'))
             else:
                 report.add('ok', tr('压缩包内全部文件 CRC 校验通过'))

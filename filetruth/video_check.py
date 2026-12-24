@@ -298,6 +298,7 @@ def _check_time_order(report, mvhd):
 
 
 def analyze_mp4(report, data):
+    report._has_video_track = None
     if len(data) < 8:
         report.add('danger', tr('MP4/MOV 文件过短或已损坏'), tr('不足以解析容器头部'))
         return
@@ -365,6 +366,8 @@ def analyze_mp4(report, data):
             report.add('info', tr('MP4 分片片段（含 moof 盒，moov 可能位于初始化片段中）'))
         else:
             report.add('warn', tr('缺少 moov 盒'), tr('无法读取时长、轨道和元数据；文件可能尚未封装完成或被截断'))
+    elif not mdats and not moofs and not limited and not any(e[0] == 'truncated' and e[1] == 'mdat' for e in errors):
+        report.add('warn', tr('MP4 缺少 mdat 媒体数据盒'), tr('只有 moov 元数据而没有音视频媒体数据，文件可能未封装完成或没有实际媒体内容'))
     free_boxes = [b for b in top if b['type'] in ('free', 'skip')]
     if free_boxes:
         total_free = sum(b['size'] for b in free_boxes)
@@ -405,6 +408,7 @@ def _analyze_moov(report, data, moov):
                 report.fact(tr('时长'), _fmt_duration(seconds))
     traks = _children_of_type(data, moov, 'trak')
     handlers = []
+    parsed_handlers = 0
     codecs = []
     video_size = None
     elst_list = []
@@ -412,6 +416,7 @@ def _analyze_moov(report, data, moov):
         h = _handler_of(data, trak)
         if h:
             handlers.append(h)
+            parsed_handlers += 1
         codec = _codec_of(data, trak)
         if codec and codec not in codecs:
             codecs.append(codec)
@@ -433,6 +438,10 @@ def _analyze_moov(report, data, moov):
             parts.append(o or tr('未知'))
         if parts:
             report.fact(tr('轨道'), tr('、').join(parts))
+        if vcount:
+            report._has_video_track = True
+        elif getattr(report, '_has_video_track', None) is None and parsed_handlers == len(traks) and acount == len(traks):
+            report._has_video_track = False
     if video_size:
         report.fact(tr('视频尺寸'), f'{video_size[0]} x {video_size[1]}')
     if codecs:
@@ -490,43 +499,124 @@ _MP3_RATES = {
 }
 
 
+def _parse_mpeg_header(data, i, end=None):
+    n = len(data) if end is None else min(len(data), end)
+    if i < 0 or i + 4 > n:
+        return None
+    b0, b1, b2, b3 = data[i], data[i + 1], data[i + 2], data[i + 3]
+    if b0 != 0xFF or (b1 & 0xE0) != 0xE0:
+        return None
+    vbits = (b1 >> 3) & 3
+    lbits = (b1 >> 1) & 3
+    if vbits == 1 or lbits == 0:
+        return None
+    br_idx = (b2 >> 4) & 15
+    sr_idx = (b2 >> 2) & 3
+    padding = (b2 >> 1) & 1
+    if br_idx in (0, 15) or sr_idx == 3:
+        return None
+    ver = 1 if vbits == 3 else 2
+    mpeg_name = 'MPEG-1' if vbits == 3 else ('MPEG-2' if vbits == 2 else 'MPEG-2.5')
+    layer = 4 - lbits
+    rate_ver = 1 if vbits == 3 else (2 if vbits == 2 else 3)
+    samplerate = _MP3_RATES[rate_ver][sr_idx]
+    bitrate = _MP3_BITRATES[(ver, layer)][br_idx]
+    if bitrate <= 0 or samplerate <= 0:
+        return None
+    if layer == 1:
+        frame_len = ((12 * bitrate * 1000 // samplerate) + padding) * 4
+        samples = 384
+    elif layer == 2:
+        frame_len = (144 * bitrate * 1000 // samplerate) + padding
+        samples = 1152
+    else:
+        if ver == 1:
+            frame_len = (144 * bitrate * 1000 // samplerate) + padding
+            samples = 1152
+        else:
+            frame_len = (72 * bitrate * 1000 // samplerate) + padding
+            samples = 576
+    if frame_len < 24 or frame_len > 16384 or i + frame_len > n:
+        return None
+    mode = (b3 >> 6) & 3
+    return {
+        'offset': i, 'frame_len': frame_len, 'samples': samples,
+        'bitrate': bitrate, 'samplerate': samplerate,
+        'channels': 1 if mode == 3 else 2,
+        'version_bits': vbits, 'layer_num': layer,
+        'mpeg': mpeg_name,
+        'layer': 'I' if layer == 1 else ('II' if layer == 2 else 'III'),
+    }
+
+
+def _mpeg_compatible(a, b):
+    return (a['version_bits'] == b['version_bits'] and a['layer_num'] == b['layer_num']
+            and a['samplerate'] == b['samplerate'])
+
+
+def _scan_mpeg_chain(data, start, end, max_frames=4):
+    frames = []
+    pos = start
+    first = None
+    while pos + 4 <= end and len(frames) < max_frames:
+        h = _parse_mpeg_header(data, pos, end)
+        if not h:
+            break
+        if first is None:
+            first = h
+        elif not _mpeg_compatible(first, h):
+            break
+        frames.append(h)
+        pos += h['frame_len']
+    return frames
+
+
+def _summarize_mpeg_chain(data, start, end, max_frames=1000000):
+    first = None
+    count = 0
+    total_samples = 0
+    last_end = start
+    pos = start
+    while pos + 4 <= end and count < max_frames:
+        h = _parse_mpeg_header(data, pos, end)
+        if not h:
+            break
+        if first is None:
+            first = h
+        elif not _mpeg_compatible(first, h):
+            break
+        count += 1
+        total_samples += h['samples']
+        last_end = pos + h['frame_len']
+        pos = last_end
+    dur = (total_samples / float(first['samplerate'])) if first and first['samplerate'] else 0.0
+    return {'count': count, 'last_end': last_end, 'duration': dur, 'first': first}
+
+
 def _find_mpeg_frame(data, start, end):
     i = start
     limit = min(end - 4, start + 65536)
     while i <= limit:
-        b0 = data[i]
-        if b0 == 0xFF:
-            b1 = data[i + 1]
-            if (b1 & 0xE0) == 0xE0:
-                vbits = (b1 >> 3) & 3
-                lbits = (b1 >> 1) & 3
-                b2 = data[i + 2]
-                br_idx = (b2 >> 4) & 15
-                sr_idx = (b2 >> 2) & 3
-                if vbits != 1 and lbits != 0 and 0 < br_idx < 15 and sr_idx != 3:
-                    ver = 1 if vbits == 3 else 2
-                    layer = 4 - lbits
-                    rate_ver = 1 if vbits == 3 else (2 if vbits == 2 else 3)
-                    rate = _MP3_RATES[rate_ver][sr_idx]
-                    br = _MP3_BITRATES[(ver, layer)][br_idx]
-                    mode = (data[i + 3] >> 6) & 3
-                    return {'offset': i, 'mpeg': 'MPEG-1' if ver == 1 else ('MPEG-2' if ver == 2 else 'MPEG-2.5'), 'layer': 'I' if layer == 1 else ('II' if layer == 2 else 'III'), 'bitrate': br, 'samplerate': rate, 'channels': 1 if mode == 3 else 2}
+        if data[i] == 0xFF:
+            h = _parse_mpeg_header(data, i, end)
+            if h:
+                chain = _scan_mpeg_chain(data, i, end, max_frames=2)
+                if len(chain) >= 2:
+                    return chain[0]
         i += 1
     return None
 
 
-def _decode_id3_text(payload):
-    if not payload:
+def _decode_id3_raw(enc, raw):
+    if raw is None:
         return ''
-    enc = payload[0]
-    raw = payload[1:2049]
     try:
         if enc == 0:
             return raw.split(b'\x00')[0].decode('latin-1', 'replace').strip()
         if enc == 1:
             return raw.decode('utf-16', 'replace').split('\x00')[0].strip('\ufeff ')
         if enc == 2:
-            return raw.decode('utf-16-be', 'replace').split('\x00')[0].strip()
+            return raw.decode('utf-16-be', 'replace').split('\x00')[0].strip('\ufeff ')
         if enc == 3:
             return raw.split(b'\x00')[0].decode('utf-8', 'replace').strip()
     except Exception:
@@ -534,8 +624,38 @@ def _decode_id3_text(payload):
     return ''
 
 
+def _decode_id3_text(payload):
+    if not payload:
+        return ''
+    return _decode_id3_raw(payload[0], payload[1:2049])
+
+
+def _split_id3_pair(enc, rest):
+    if enc in (1, 2):
+        i = 0
+        n = len(rest)
+        while i + 1 < n:
+            if rest[i] == 0 and rest[i + 1] == 0:
+                return rest[:i], rest[i + 2:]
+            i += 2
+        return None
+    idx = rest.find(b'\x00')
+    if idx < 0:
+        return None
+    return rest[:idx], rest[idx + 1:]
+
+
 def _synchsafe(b):
     return ((b[0] & 0x7F) << 21) | ((b[1] & 0x7F) << 14) | ((b[2] & 0x7F) << 7) | (b[3] & 0x7F)
+
+
+_ID3V22_MAP = {
+    'TT2': 'TIT2', 'TP1': 'TPE1', 'TP2': 'TPE2', 'TAL': 'TALB', 'TYE': 'TYER',
+    'TCO': 'TCON', 'TSS': 'TSSE', 'TEN': 'TENC', 'TXX': 'TXXX', 'COM': 'COMM',
+    'PIC': 'APIC', 'TRK': 'TRCK', 'TPA': 'TPOS', 'TCR': 'TCOP', 'TBP': 'TBPM',
+    'TMT': 'TIT1', 'TT3': 'TIT3', 'TOA': 'TOPE', 'TOT': 'TOAL', 'TOR': 'TORY',
+    'TLA': 'TLAN', 'TLE': 'TLEN', 'TCM': 'TCOM', 'TXT': 'TEXT', 'TOL': 'TOLY',
+}
 
 
 def _parse_id3v2(report, data, start):
@@ -544,59 +664,94 @@ def _parse_id3v2(report, data, start):
     ver = data[start + 3]
     flags = data[start + 5]
     size = _synchsafe(data[start + 6:start + 10])
-    total = 10 + size + (10 if flags & 0x10 else 0)
+    total = 10 + size + (10 if (ver == 4 and flags & 0x10) else 0)
     report.fact(tr('ID3v2 版本'), f'2.{ver}.{data[start + 4]}' + tr('，标签大小 ') + human_size(size))
     if start + total > len(data):
         report.add('danger', tr('MP3 的 ID3v2 标签被截断'), tr('标签声明 ') + human_size(size) + tr('，但文件剩余部分不足'))
         return len(data)
     body_start = start + 10
     body_end = start + 10 + size
-    pos = body_start
+    body = data[body_start:body_end]
+    if flags & 0x80 and ver <= 3:
+        body = body.replace(b'\xff\x00', b'\xff')
+    bpos = 0
+    body_len = len(body)
+    if ver >= 3 and flags & 0x40:
+        if ver == 3:
+            if body_len >= 4:
+                ext_size = struct.unpack('>I', body[:4])[0]
+                skip = 4 + ext_size
+                bpos = skip if 0 <= skip <= body_len else body_len
+        else:
+            if body_len >= 4:
+                ext_size = _synchsafe(body[:4])
+                if 6 <= ext_size <= body_len:
+                    bpos = ext_size
+    pos = bpos
     tags = {}
     apic = 0
     comm = ''
     frames = 0
-    if ver >= 3:
-        while pos + 10 <= body_end:
-            if frames >= MAX_ID3_FRAMES:
-                report.add('info', tr('ID3v2 标签帧数量过多，仅解析前一部分'))
+    while pos + (6 if ver == 2 else 10) <= body_len:
+        if frames >= MAX_ID3_FRAMES:
+            report.add('info', tr('ID3v2 标签帧数量过多，仅解析前一部分'))
+            break
+        frames += 1
+        if ver == 2:
+            fid = body[pos:pos + 3]
+            if fid == b'\x00\x00\x00' or not all((48 <= c <= 57 or 65 <= c <= 90) for c in fid):
                 break
-            frames += 1
-            fid = data[pos:pos + 4]
+            fsize = int.from_bytes(body[pos + 3:pos + 6], 'big')
+            if fsize < 0 or pos + 6 + fsize > body_len:
+                break
+            raw = body[pos + 6:pos + 6 + fsize]
+            raw_name = fid.decode('ascii', 'replace')
+            name = _ID3V22_MAP.get(raw_name, raw_name)
+            pos += 6 + fsize
+        else:
+            fid = body[pos:pos + 4]
             if fid == b'\x00\x00\x00\x00' or not all((48 <= c <= 57 or 65 <= c <= 90) for c in fid):
                 break
             if ver == 4:
-                fsize = _synchsafe(data[pos + 4:pos + 8])
+                fsize = _synchsafe(body[pos + 4:pos + 8])
+                fmt_flags = body[pos + 9]
             else:
-                fsize = struct.unpack('>I', data[pos + 4:pos + 8])[0]
-            if fsize < 0 or pos + 10 + fsize > body_end:
+                fsize = struct.unpack('>I', body[pos + 4:pos + 8])[0]
+                fmt_flags = body[pos + 9]
+            if fsize < 0 or pos + 10 + fsize > body_len:
                 break
-            raw = data[pos + 10:pos + 10 + fsize]
-            name = fid.decode('ascii', 'replace')
-            if name.startswith('T') and name != 'TXXX':
-                val = _decode_id3_text(raw)
-                if val:
-                    tags[name] = val
-            elif name == 'TXXX':
-                enc = raw[0] if raw else 0
-                rest = raw[1:]
-                sep = b'\x00\x00' if enc in (1, 2) else b'\x00'
-                parts = rest.split(sep, 1)
-                if len(parts) == 2:
-                    desc = _decode_id3_text(bytes([enc]) + parts[0])
-                    val = _decode_id3_text(bytes([enc]) + parts[1])
-                    if desc:
-                        tags['TXXX:' + desc] = val
-            elif name == 'APIC':
-                apic += 1
-            elif name == 'COMM' and not comm:
-                try:
-                    comm = raw[4:2052].decode('utf-8', 'replace').strip('\x00 ')
-                except Exception:
-                    comm = ''
+            raw = body[pos + 10:pos + 10 + fsize]
             pos += 10 + fsize
-            if fsize == 0:
-                break
+            if ver == 4:
+                if fmt_flags & 0x08:
+                    continue
+                if fmt_flags & 0x01 and len(raw) >= 4:
+                    raw = raw[4:]
+                if fmt_flags & 0x02:
+                    raw = raw.replace(b'\xff\x00', b'\xff')
+            name = fid.decode('ascii', 'replace')
+        if name.startswith('T') and name != 'TXXX':
+            val = _decode_id3_raw(raw[0] if raw else 0, raw[1:2049] if raw else b'')
+            if val:
+                tags[name] = val
+        elif name == 'TXXX':
+            enc = raw[0] if raw else 0
+            parts = _split_id3_pair(enc, raw[1:] if raw else b'')
+            if parts:
+                desc = _decode_id3_raw(enc, parts[0])
+                val = _decode_id3_raw(enc, parts[1])
+                if desc:
+                    tags['TXXX:' + desc] = val
+        elif name == 'APIC':
+            apic += 1
+        elif name == 'COMM' and not comm and len(raw) >= 4:
+            enc = raw[0]
+            rest = raw[4:]
+            parts = _split_id3_pair(enc, rest)
+            text_b = parts[1] if parts else rest
+            comm = _decode_id3_raw(enc, text_b).strip('\x00 ').strip()
+        if fsize == 0:
+            break
     report.fact(tr('ID3 标签帧数'), str(len(tags) + apic + (1 if comm else 0)))
     label_map = {
         'TSSE': tr('编码软件标签 (TSSE)'),
@@ -626,11 +781,39 @@ def _parse_id3v2(report, data, start):
     return start + total
 
 
+def _ape_tag_span(data, end_limit):
+    if end_limit < 32 or data[end_limit - 32:end_limit - 24] != b'APETAGEX':
+        return None
+    footer = data[end_limit - 32:end_limit]
+    try:
+        tag_size = struct.unpack('<I', footer[12:16])[0]
+        flags = struct.unpack('<I', footer[20:24])[0]
+    except Exception:
+        return None
+    total = tag_size + (32 if (flags & 0x80000000) else 0)
+    if total < 32 or total > end_limit:
+        return None
+    start = end_limit - total
+    if (flags & 0x80000000) and data[start:start + 8] != b'APETAGEX':
+        return None
+    return start, total
+
+
 def analyze_mp3(report, data):
     pos = 0
     if data[:3] == b'ID3':
         pos = _parse_id3v2(report, data, 0)
-        if data[pos:pos + 3] == b'ID3':
+        id3_tags = 1
+        while pos + 10 <= len(data) and data[pos:pos + 3] == b'ID3':
+            ver = data[pos + 3]
+            flags = data[pos + 5]
+            size = _synchsafe(data[pos + 6:pos + 10])
+            total = 10 + size + (10 if (ver == 4 and flags & 0x10) else 0)
+            if pos + total > len(data):
+                break
+            pos += total
+            id3_tags += 1
+        if id3_tags > 1:
             report.add('info', tr('存在连续多个 ID3v2 标签'), tr('可能经过多次标签编辑或重新封装'))
     audio_end = len(data)
     id3v1 = data[-128:-125] == b'TAG' if len(data) >= 128 else False
@@ -646,7 +829,12 @@ def analyze_mp3(report, data):
                 report.fact(tr('ID3v1 艺术家'), artist)
         except Exception:
             pass
-    if len(data) >= 32 and data[-32:-24] == b'APETAGEX':
+    ape_span = _ape_tag_span(data, audio_end)
+    has_ape_footer = len(data) >= 32 and data[-32:-24] == b'APETAGEX'
+    if ape_span is not None:
+        audio_end = ape_span[0]
+        report.add('info', tr('包含 APEv2 标签'), tr('位于文件末尾，常见于无损音频或部分 MP3 文件'))
+    elif has_ape_footer:
         report.add('info', tr('包含 APEv2 标签'), tr('位于文件末尾，常见于无损音频或部分 MP3 文件'))
     if pos >= audio_end:
         report.add('warn', tr('未找到 MP3 音频帧'), tr('文件只有标签或长度不足'))
@@ -657,13 +845,15 @@ def analyze_mp3(report, data):
         return
     ch = tr('单声道') if frame['channels'] == 1 else tr('立体声')
     report.fact(tr('音频参数'), f"{frame['mpeg']} Layer {frame['layer']}, {frame['bitrate']} kbps, {frame['samplerate']} Hz, {ch}")
-    if frame['bitrate'] > 0 and audio_end > frame['offset']:
-        dur = (audio_end - frame['offset']) * 8.0 / (frame['bitrate'] * 1000.0)
-        report.fact(tr('约时长'), f'{dur:.2f}' + tr(' 秒（按首个音频帧比特率估算）'))
+    summary = _summarize_mpeg_chain(data, frame['offset'], audio_end)
+    if summary['duration'] > 0:
+        report.fact(tr('约时长'), f"{summary['duration']:.2f}" + tr(' 秒'))
     if pos > frame['offset'] and frame['offset'] - pos > 0:
         gap = frame['offset'] - pos
         if gap > 4096:
             report.add('info', tr('ID3v2 标签与首个音频帧之间有较大空白'), human_size(gap) + tr('，可能是标签填充，也可能夹带数据'))
-    tail = data[audio_end:]
-    if tail and len(tail) > 0:
+    extra = data[summary['last_end']:audio_end]
+    if extra:
+        report.add('warn', tr('MP3 音频帧结束后附加了 ') + f'{len(extra)}' + tr(' 字节额外数据'), _describe_tail(extra))
+    if id3v1:
         report.add('info', tr('MP3 末尾存在 ID3v1 标签'), tr('共 128 字节'))

@@ -12,13 +12,13 @@ from .risky_check import analyze_diskimage, analyze_html, analyze_lnk, analyze_r
 from .video_check import analyze_mp3, analyze_mp4
 from .video_frames import analyze_video_frames
 from .timeline import analyze_timeline
-from .util import compute_hashes
+from .util import compute_hashes, safe_display_text
 MAX_FULL_READ = 400 * 1024 * 1024
 
 def analyze_file(path):
-    rep = Report(path=path)
+    rep = Report(path=safe_display_text(path))
     rep.size = os.path.getsize(path)
-    rep.ext = os.path.splitext(path)[1].lower()
+    rep.ext = safe_display_text(os.path.splitext(path)[1].lower())
     rep.hashes = compute_hashes(path)
     with open(path, 'rb') as f:
         data = f.read(MAX_FULL_READ)

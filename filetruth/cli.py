@@ -4,13 +4,26 @@ import argparse
 import json
 import os
 import sys
-from .batch import collect_files, export_csv, export_html, make_manifest, verify_manifest
+from .batch import collect_files, export_csv, export_html, make_manifest, output_conflicts_with_input_tree, verify_manifest
 from .case import CaseError, create_case, verify_case
 from .engine import analyze_file, compare_files, compare_with_hash, report_to_dict
 from .report_text import render_compare, render_text
 from .history import diff_latest, list_scans, record_scan, render_diff, render_scans
 from .tree_compare import compare_trees, export_tree_compare_html, render_tree_compare
+from .util import safe_display_text
 STATUS_LABEL = {'ok': tr('一致'), 'mismatch': tr('不一致'), 'missing': tr('缺失'), 'bad_format': tr('哈希格式错误')}
+
+
+def _json_ready(value):
+    if isinstance(value, str):
+        return safe_display_text(value)
+    if isinstance(value, list):
+        return [_json_ready(v) for v in value]
+    if isinstance(value, tuple):
+        return [_json_ready(v) for v in value]
+    if isinstance(value, dict):
+        return {safe_display_text(k) if isinstance(k, str) else k: _json_ready(v) for k, v in value.items()}
+    return value
 
 def build_parser():
     p = argparse.ArgumentParser(prog='filetruth', description=tr('文件真伪检测：判断文件是否被篡改、伪装或二次编辑'))
@@ -56,21 +69,28 @@ def _do_context_menu(action):
         print(tr('操作失败: ') + f'{e}', file=sys.stderr)
         return 3
 
-def _do_verify(manifest, base):
+def _do_verify(manifest, base, as_json=False):
     try:
         res = verify_manifest(manifest, base)
     except Exception as e:
-        print(tr('读取哈希清单失败: ') + f'{e}', file=sys.stderr)
+        if as_json:
+            print(json.dumps(_json_ready({'manifest': manifest, 'base': base or '', 'entries': [], 'summary': {'ok': 0, 'mismatch': 0, 'missing': 0, 'bad_format': 0}, 'error': str(e)}), ensure_ascii=False, indent=2))
+        else:
+            print(tr('读取哈希清单失败: ') + f'{e}', file=sys.stderr)
         return 3
-    print(tr('哈希清单: ') + f'{manifest}' + tr('  共 ') + f"{len(res['entries'])}" + tr(' 条'))
-    for e in res['entries']:
-        label = STATUS_LABEL.get(e['status'], e['status'])
-        print(f"[{label}] {e['name']}")
-        if e['status'] == 'mismatch':
-            print(tr('        期望: ') + f"{e['expected']}")
-            print(tr('        实际: ') + f"{e['actual']}")
+    if as_json:
+        print(json.dumps(_json_ready(res), ensure_ascii=False, indent=2))
+    else:
+        print(tr('哈希清单: ') + res['manifest'] + tr('  共 ') + f"{len(res['entries'])}" + tr(' 条'))
+        for e in res['entries']:
+            label = STATUS_LABEL.get(e['status'], e['status'])
+            print(f"[{label}] {e['name']}")
+            if e['status'] == 'mismatch':
+                print(tr('        期望: ') + f"{e['expected']}")
+                print(tr('        实际: ') + f"{e['actual']}")
+        s = res['summary']
+        print(tr('汇总: 一致 ') + f"{s['ok']}" + tr(' / 不一致 ') + f"{s['mismatch']}" + tr(' / 缺失 ') + f"{s['missing']}" + tr(' / 格式错误 ') + f"{s['bad_format']}")
     s = res['summary']
-    print(tr('汇总: 一致 ') + f"{s['ok']}" + tr(' / 不一致 ') + f"{s['mismatch']}" + tr(' / 缺失 ') + f"{s['missing']}" + tr(' / 格式错误 ') + f"{s['bad_format']}")
     return 0 if s['mismatch'] == 0 and s['missing'] == 0 and (s['bad_format'] == 0) else 2
 
 def _norm_path(path):
@@ -97,6 +117,9 @@ def _do_compare_tree(args):
                 if p and _same_target(args.tree_html, p):
                     print(tr('输出路径不能与输入文件相同，请换一个文件名'), file=sys.stderr)
                     return 3
+        if output_conflicts_with_input_tree(args.tree_html, [args.compare_tree[0], args.compare_tree[1]]):
+            print(tr('输出路径不能与输入文件相同，请换一个文件名'), file=sys.stderr)
+            return 3
         try:
             export_tree_compare_html(res, args.tree_html)
             print(tr('HTML 对比报告已导出: ') + f'{args.tree_html}', file=sys.stderr)
@@ -104,7 +127,7 @@ def _do_compare_tree(args):
             print(tr('导出文件夹对比报告失败: ') + f'{e}', file=sys.stderr)
             return 3
     if args.json:
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        print(json.dumps(_json_ready(res), ensure_ascii=False, indent=2))
     else:
         print(render_tree_compare(res))
     return 0
@@ -114,7 +137,7 @@ def _do_history(args):
         if args.history == 'list':
             scans = list_scans()
             if args.json:
-                print(json.dumps(scans, ensure_ascii=False, indent=2))
+                print(json.dumps(_json_ready(scans), ensure_ascii=False, indent=2))
             else:
                 print(render_scans(scans))
             return 0
@@ -125,7 +148,7 @@ def _do_history(args):
         if args.history == 'record':
             info = record_scan(target)
             if args.json:
-                print(json.dumps(info, ensure_ascii=False, indent=2))
+                print(json.dumps(_json_ready(info), ensure_ascii=False, indent=2))
             else:
                 print(tr('已记录快照 #') + f"{info['id']}" + tr('：') + info['root'] + tr('（') + f"{info['file_count']}" + tr(' 个文件，') + info['ts'] + tr('）'))
             return 0
@@ -134,7 +157,7 @@ def _do_history(args):
             print(tr('该文件夹还没有历史快照，请先运行 --history record'), file=sys.stderr)
             return 3
         if args.json:
-            print(json.dumps(res, ensure_ascii=False, indent=2))
+            print(json.dumps(_json_ready(res), ensure_ascii=False, indent=2))
         else:
             print(render_diff(res))
         return 0
@@ -153,9 +176,9 @@ def _do_make_manifest(args):
         print(tr('生成校验清单失败: ') + f'{e}', file=sys.stderr)
         return 3
     if args.json:
-        print(json.dumps(info, ensure_ascii=False, indent=2))
+        print(json.dumps(_json_ready(info), ensure_ascii=False, indent=2))
     else:
-        print(tr('校验清单已生成: ') + info['path'])
+        print(tr('校验清单已生成: ') + safe_display_text(info['path']))
         print(tr('文件数量: ') + str(info['count']) + tr('；格式: ') + info['format'])
         print('SHA256: ' + info['sha256'])
     return 0
@@ -171,14 +194,14 @@ def _do_case_create(args):
         print(tr('生成证据包失败: ') + f'{e}', file=sys.stderr)
         return 3
     if args.json:
-        print(json.dumps(info, ensure_ascii=False, indent=2))
+        print(json.dumps(_json_ready(info), ensure_ascii=False, indent=2))
     else:
-        print(tr('证据包已生成: ') + info['case'])
+        print(tr('证据包已生成: ') + safe_display_text(info['case']))
         print(tr('整包 SHA256: ') + info['package_sha256'])
         print(tr('内容摘要 SHA256: ') + info['content_sha256'])
         print(tr('证据文件数量: ') + str(len(info['artifacts'])))
         for n in info.get('evidence_notes') or []:
-            print(tr('提示: ') + str(n))
+            print(tr('提示: ') + safe_display_text(str(n)))
     return 0
 
 
@@ -187,26 +210,29 @@ def _do_case_verify(args):
         res = verify_case(args.case_verify, args.original)
     except CaseError as e:
         if args.json:
-            print(json.dumps({'valid': False, 'errors': [str(e)]}, ensure_ascii=False, indent=2))
+            print(json.dumps({'valid': False, 'errors': [_json_ready(str(e))]}, ensure_ascii=False, indent=2))
         else:
             print(tr('证据包复验失败: ') + f'{e}', file=sys.stderr)
         return 3
     except Exception as e:
-        print(tr('证据包复验失败: ') + f'{e}', file=sys.stderr)
+        if args.json:
+            print(json.dumps({'valid': False, 'errors': [_json_ready(str(e))]}, ensure_ascii=False, indent=2))
+        else:
+            print(tr('证据包复验失败: ') + f'{e}', file=sys.stderr)
         return 3
     if args.json:
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        print(json.dumps(_json_ready(res), ensure_ascii=False, indent=2))
     else:
         if res['valid']:
             print(tr('证据包复验通过：清单、报告和证据文件均未被改动'))
         else:
             print(tr('证据包复验未通过：'))
             for e in res['errors']:
-                print('  - ' + e)
+                print('  - ' + safe_display_text(e))
         print(tr('整包 SHA256: ') + res['package_sha256'])
         print(tr('内容摘要 SHA256: ') + str(res['content_sha256']))
         if res.get('target'):
-            print(tr('原始文件: ') + str(res['target'].get('name')) + tr('（') + str(res['target'].get('size')) + tr(' 字节）'))
+            print(tr('原始文件: ') + safe_display_text(str(res['target'].get('name'))) + tr('（') + str(res['target'].get('size')) + tr(' 字节）'))
         if res.get('original_check'):
             print(tr('原文件核对: ') + (tr('哈希一致') if res['original_check'].get('match') else tr('哈希不一致')))
     return 0 if res['valid'] else 2
@@ -223,7 +249,7 @@ def main(argv=None):
     if args.context_menu:
         return _do_context_menu(args.context_menu)
     if args.verify:
-        return _do_verify(args.verify, args.base)
+        return _do_verify(args.verify, args.base, as_json=args.json)
     if args.compare_tree:
         return _do_compare_tree(args)
     if args.history:
@@ -246,19 +272,48 @@ def main(argv=None):
             got = collect_files([path], recursive=True)
             if not got:
                 print(tr('文件夹里没有文件: ') + f'{path}', file=sys.stderr)
+                code = 3
             targets.extend(got)
         elif os.path.isfile(path):
             targets.append(path)
         else:
             print(tr('路径不存在: ') + f'{path}', file=sys.stderr)
             code = 3
+    if args.expect is not None and len(targets) != 1:
+        print(tr('--expect 仅支持单个文件，请只指定一个目标文件'), file=sys.stderr)
+        return 3
+    if args.compare is not None and len(targets) != 1:
+        print(tr('--compare 仅支持单个文件，请只指定一个目标文件'), file=sys.stderr)
+        return 3
     input_paths = list(targets)
     if args.compare and os.path.isfile(args.compare):
         input_paths.append(args.compare)
+    input_roots = [path for path in args.files if os.path.isdir(path)]
     for out_path in (args.html, args.csv, args.heatmap):
-        if out_path and any(_same_target(out_path, p) for p in input_paths):
+        if out_path and (any(_same_target(out_path, p) for p in input_paths) or output_conflicts_with_input_tree(out_path, input_roots)):
             print(tr('输出路径不能与输入文件相同，请换一个文件名'), file=sys.stderr)
             return 3
+    planned_maps = []
+    if args.forensic_maps and len(targets) == 1:
+        try:
+            from .screenshot_check import forensic_map_paths
+            planned_maps = list(forensic_map_paths(args.forensic_maps, os.path.abspath(targets[0])))
+        except ValueError:
+            print(tr('输出路径不能与输入文件相同，请换一个文件名'), file=sys.stderr)
+            return 3
+        except Exception:
+            planned_maps = [os.path.join(args.forensic_maps, 'ela.png'), os.path.join(args.forensic_maps, 'jpeg_ghost.png')]
+    planned_outputs = []
+    for out_path in (args.html, args.csv, args.heatmap):
+        if out_path:
+            planned_outputs.append(out_path)
+    if len(targets) == 1:
+        planned_outputs.extend(planned_maps)
+    for i in range(len(planned_outputs)):
+        for j in range(i + 1, len(planned_outputs)):
+            if _same_target(planned_outputs[i], planned_outputs[j]):
+                print(tr('输出路径之间存在冲突，请为每个输出指定不同的路径'), file=sys.stderr)
+                return 3
     outputs = []
     heat_info = None
     if args.heatmap and len(targets) != 1:
@@ -282,12 +337,14 @@ def main(argv=None):
             code = 3
             continue
         extra = {}
-        if args.expect and len(targets) == 1:
+        if args.expect is not None and len(targets) == 1:
             lvl, title, detail = compare_with_hash(rep, args.expect)
             extra['expect'] = {'level': lvl, 'title': title, 'detail': detail}
             if lvl == 'danger':
                 code = max(code, 2)
-        if args.compare and len(targets) == 1:
+            elif lvl == 'warn':
+                code = max(code, 3)
+        if args.compare is not None and len(targets) == 1:
             other = args.compare
             if os.path.isfile(other):
                 res = compare_files(path, other)
@@ -334,7 +391,8 @@ def main(argv=None):
                     vf = getattr(rep, 'video_frames', None) or {}
                     if vf.get('decoded') and vf.get('scenes'):
                         times = list(vf.get('scenes'))[:6]
-                    frames = export_video_thumbnails(path, args.video_frames, times=times, max_frames=6)
+                    reserved = [p for p in (args.html, args.csv, args.heatmap) if p]
+                    frames = export_video_thumbnails(path, args.video_frames, times=times, max_frames=6, avoid_paths=reserved)
                     extra['video_thumbnails'] = frames
                     print(tr('视频帧缩略图已保存: ') + f'{args.video_frames}', file=sys.stderr)
                 except Exception as e:
@@ -345,6 +403,8 @@ def main(argv=None):
         elif rep.verdict == 'warn':
             code = max(code, 1)
         outputs.append((rep, extra))
+    if not outputs and (args.html or args.csv):
+        return code or 3
     if args.html:
         try:
             export_html([r for r, _ in outputs], args.html)
@@ -365,7 +425,7 @@ def main(argv=None):
             d = report_to_dict(rep)
             d.update(extra)
             data.append(d)
-        print(json.dumps(data, ensure_ascii=False, indent=2))
+        print(json.dumps(_json_ready(data), ensure_ascii=False, indent=2))
     else:
         for rep, extra in outputs:
             print(render_text(rep))
@@ -373,7 +433,7 @@ def main(argv=None):
                 print(tr('—— 哈希核对 ——'))
                 print(f"[{extra['expect']['title']}] {extra['expect']['detail']}")
             if 'compare' in extra:
-                print(tr('—— 与 {} 比对 ——').format(os.path.basename(args.compare)))
+                print(tr('—— 与 {} 比对 ——').format(safe_display_text(os.path.basename(args.compare))))
                 print(render_compare(extra['compare']))
             print()
     return code

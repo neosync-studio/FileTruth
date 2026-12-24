@@ -764,6 +764,7 @@ EN = {
     '附加数据包含图片文件特征': 'Appended data has image-file characteristics',
     '附加数据开头字节: ': 'Leading bytes of appended data: ',
     '输出路径不能与输入文件相同，请换一个文件名': 'Output path must not overwrite an input file; choose another filename',
+    '输出路径不能是符号链接，请换一个文件名': 'Output path must not be a symbolic link; choose another filename',
     '文件超过 400MB，无法生成热力图': 'File exceeds 400MB; cannot render a heatmap',
     '图片像素过大，无法生成热力图': 'Image has too many pixels to render a heatmap',
     '图片像素过大，已跳过完整解码': 'Image has too many pixels; full decoding was skipped',
@@ -1092,3 +1093,39 @@ EN = {
     ' 字节，实际可用 ': ' bytes, actual available ',
     '位于数字证书表之后，可能是在签名后追加的数据': 'Located after the digital certificate table; data may have been appended after signing',
 }
+
+EN.update({
+    '输出路径之间存在冲突，请为每个输出指定不同的路径': 'Output paths conflict with each other; specify a different path for each output',
+    '生成校验清单': 'Generate checksum manifest',
+    '是否为整个文件夹生成校验清单？是：选择文件夹；否：选择单个文件': 'Generate a checksum manifest for a whole folder? Yes: choose a folder; No: choose a single file',
+    '选择要生成校验清单的单个文件': 'Select the single file to generate a checksum manifest for',
+    'PNG 压缩文本块无法解析，已跳过': 'Compressed PNG text chunk could not be parsed; skipped',
+})
+
+EN.update({
+    ' 字节，文件可能被截断或节区表被篡改': ' bytes; the file may be truncated or the section table tampered with',
+    ' 数据被截断': ' data is truncated',
+    '--compare 仅支持单个文件，请只指定一个目标文件': '--compare supports only a single file; specify exactly one target file',
+    '--expect 仅支持单个文件，请只指定一个目标文件': '--expect supports only a single file; specify exactly one target file',
+    'GIF 末尾附加了 ': 'Extra data appended at the end of GIF: ',
+    'MP3 音频帧结束后附加了 ': 'Extra data appended after MP3 audio frames: ',
+    'MP4 缺少 mdat 媒体数据盒': 'MP4 is missing the mdat media data box',
+    'PE 节区 ': 'PE section ',
+    'PNG 文本块超出 Pillow 解析上限，已跳过文本解析': 'PNG text chunks exceed Pillow parsing limits; text parsing skipped',
+    '个加密条目': ' encrypted entries',
+    '压缩包 CRC 校验未完成': 'Archive CRC check was not completed',
+    '压缩包内含加密条目，已跳过全量 CRC 校验': 'Archive contains encrypted entries; full CRC check skipped',
+    '只有 moov 元数据而没有音视频媒体数据，文件可能未封装完成或没有实际媒体内容': 'Only moov metadata is present without audio/video media data; muxing may be incomplete or there may be no actual media content',
+    '图像像素仍按正常流程检查': 'Image pixels are still checked normally',
+    '声明大小 ': 'declared size ',
+    '字节': ' bytes',
+    '文件容器只包含音频轨，无需执行视频滤镜分析': 'The container has only an audio track; video filter analysis is unnecessary',
+    '未检测到视频轨（可能是纯音频 M4A），已跳过视频帧分析': 'No video track detected (possibly audio-only M4A); video frame analysis skipped',
+    '证据包 ZIP 结构不完整: ': 'Evidence package ZIP structure is incomplete: ',
+    '证据包开头存在额外数据: ': 'Extra data at the start of the evidence package: ',
+    '证据包末尾存在额外数据: ': 'Extra data at the end of the evidence package: ',
+    '链接或表单动作使用 javascript:/vbscript: 伪协议': 'Link or form action uses a javascript:/vbscript: pseudo-protocol',
+    '（未找到完整的结束标记，文件可能被截断）': ' (complete end marker not found; file may be truncated)',
+    '（解析到未知或损坏的数据块）': ' (encountered an unknown or corrupted data block)',
+    '，实际可用 ': ', actually available ',
+})

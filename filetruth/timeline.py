@@ -34,6 +34,7 @@ def _parse_datetime(value, offset_suffix=''):
         return None
     if offset_suffix and _extract_offset(s)[0] is None:
         s += offset_suffix.strip()
+    s = re.sub(r'([+-]\d{2}:?\d{2})\s+UTC$', r'\1', s)
     s = s.replace('UTC', 'Z')
     if s.startswith('D:'):
         s = s[2:]
@@ -76,17 +77,17 @@ def _parse_datetime(value, offset_suffix=''):
 def _fmt_dt(dt):
     if dt is None:
         return ''
-    if dt.tzinfo is not None:
-        utc = dt.astimezone(_UTC)
-        return utc.strftime('%Y-%m-%d %H:%M:%S UTC')
-    return dt.strftime('%Y-%m-%d %H:%M:%S')
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    utc = dt.astimezone(_UTC)
+    return utc.strftime('%Y-%m-%d %H:%M:%S UTC')
 
 
 def _to_ts(dt):
     if dt is None:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=_UTC)
+        dt = dt.astimezone()
     try:
         return dt.timestamp()
     except Exception:

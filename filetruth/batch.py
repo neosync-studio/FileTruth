@@ -10,18 +10,25 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from .engine import analyze_file
 from .model import Report
-from .util import compute_hashes, human_size
+from .util import compute_hashes, human_size, safe_display_text
 SKIP_DIRS = {'__pycache__', '.git', '.venv', '.venv310', 'node_modules', '.idea', '.pytest_cache'}
 VERDICT_RANK = {'clean': 0, 'warn': 1, 'danger': 2}
 VERDICT_LABEL = {'clean': tr('未见异常'), 'warn': tr('可疑'), 'danger': tr('高风险')}
 LEVEL_LABEL = {'ok': tr('[正常]'), 'info': tr('[提示]'), 'warn': tr('[注意]'), 'danger': tr('[危险]')}
+
+def _is_regular_file(path):
+    try:
+        return os.path.isfile(path)
+    except OSError:
+        return False
+
 
 def collect_files(paths, recursive=True):
     out = []
     seen = set()
     for p in paths:
         p = os.path.abspath(p)
-        if os.path.isfile(p):
+        if _is_regular_file(p):
             if p not in seen:
                 seen.add(p)
                 out.append(p)
@@ -31,16 +38,46 @@ def collect_files(paths, recursive=True):
                     dirs[:] = sorted((d for d in dirs if d not in SKIP_DIRS))
                     for name in sorted(files):
                         fp = os.path.join(root, name)
-                        if fp not in seen:
+                        if fp not in seen and _is_regular_file(fp):
                             seen.add(fp)
                             out.append(fp)
             else:
                 for name in sorted(os.listdir(p)):
                     fp = os.path.join(p, name)
-                    if os.path.isfile(fp) and fp not in seen:
+                    if _is_regular_file(fp) and fp not in seen:
                         seen.add(fp)
                         out.append(fp)
     return out
+
+
+def output_conflicts_with_input_tree(out_path, roots):
+    try:
+        out_abs = os.path.abspath(out_path)
+    except Exception:
+        return False
+    if not os.path.lexists(out_abs):
+        return False
+    out_real = os.path.normcase(os.path.realpath(out_abs))
+    out_norm = os.path.normcase(out_abs)
+    for root in roots or []:
+        if not root:
+            continue
+        try:
+            root_abs = os.path.abspath(root)
+            if not os.path.isdir(root_abs):
+                continue
+            root_norm = os.path.normcase(root_abs)
+            root_real = os.path.normcase(os.path.realpath(root_abs))
+        except Exception:
+            continue
+        for cand in (out_norm, out_real):
+            for base in (root_norm, root_real):
+                try:
+                    if os.path.commonpath([cand, base]) == base:
+                        return True
+                except (ValueError, OSError):
+                    pass
+    return False
 
 def scan_paths(paths, recursive=True, workers=4, progress=None):
     files = collect_files(paths, recursive)
@@ -50,7 +87,7 @@ def scan_paths(paths, recursive=True, workers=4, progress=None):
         try:
             return analyze_file(fp)
         except Exception as e:
-            r = Report(path=fp)
+            r = Report(path=safe_display_text(fp))
             try:
                 r.size = os.path.getsize(fp)
             except Exception:
@@ -77,42 +114,58 @@ def _read_manifest_text(path):
     elif raw.startswith((b'\xff\xfe', b'\xfe\xff')):
         text = raw.decode('utf-16', errors='replace')
     elif raw.startswith(b'\xef\xbb\xbf'):
-        text = raw.decode('utf-8-sig', errors='replace')
+        text = raw.decode('utf-8-sig', errors='surrogateescape')
     else:
-        text = raw.decode('utf-8', errors='replace')
+        text = raw.decode('utf-8', errors='surrogateescape')
     return text.lstrip('\ufeff')
 
 def _load_csv_manifest(text):
     entries = []
+    bad = []
     try:
         reader = csv.DictReader(io.StringIO(text))
         fields = [f.strip().lower() for f in (reader.fieldnames or [])]
         if 'path' not in fields or not any(f in fields for f in ('sha256', 'sha1', 'md5')):
             return None
+        hash_col = next((c for c in ('sha256', 'sha1', 'md5') if c in fields), None)
+        hash_len = {'sha256': 64, 'sha1': 40, 'md5': 32}.get(hash_col, 0)
         for row in reader:
             norm = {}
             for k, v in row.items():
                 kk = (k or '').strip().lower()
-                norm[kk] = (v or '') if kk == 'path' else (v or '').strip()
+                val = v if isinstance(v, str) else ('' if v is None else str(v))
+                norm[kk] = val if kk == 'path' else val.strip()
+            if not any((val or '').strip() for val in norm.values()):
+                continue
             name = norm.get('path', '')
             if len(name) >= 3 and name[0] == "'" and name[1] == "'" and name[2] in ('=', '+', '-', '@', '\t', '\r'):
                 name = name[1:]
             elif len(name) >= 2 and name[0] == "'" and name[1] in ('=', '+', '-', '@', '\t', '\r'):
                 name = name[1:]
-            digest = norm.get('sha256') or norm.get('md5') or norm.get('sha1') or ''
+            digest = norm.get(hash_col, '') if hash_col else ''
             if not name or not digest:
+                bad.append(name if name else f'CSV row {reader.line_num}')
                 continue
-            algo = {32: 'md5', 40: 'sha1', 64: 'sha256'}.get(len(digest))
-            if algo == 'md5':
-                digest = digest
-            elif algo == 'sha1' and norm.get('sha1'):
-                digest = norm.get('sha1')
-            elif algo == 'sha256' and norm.get('sha256'):
-                digest = norm.get('sha256')
+            if not re.fullmatch('[0-9a-fA-F]+', digest) or len(digest) != hash_len:
+                bad.append(name)
+                continue
             entries.append((digest.lower(), name))
-        return entries
+        return entries, bad
     except Exception:
         return None
+
+
+def _norm_abs_path(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _same_file_target(a, b):
+    if _norm_abs_path(a) == _norm_abs_path(b):
+        return True
+    try:
+        return os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def make_manifest(source, out_path, fmt='sha256sum', progress=None):
@@ -122,6 +175,8 @@ def make_manifest(source, out_path, fmt='sha256sum', progress=None):
         raise ValueError(tr('路径不存在: ') + source)
     if fmt not in ('sha256sum', 'csv'):
         raise ValueError(tr('不支持的清单格式: ') + str(fmt))
+    if os.path.islink(out_path):
+        raise ValueError(tr('输出路径不能是符号链接，请换一个文件名'))
     if os.path.isfile(source):
         base = os.path.dirname(source)
         files = [source]
@@ -130,19 +185,31 @@ def make_manifest(source, out_path, fmt='sha256sum', progress=None):
         files = collect_files([source], recursive=True)
     else:
         raise ValueError(tr('路径不存在: ') + source)
-    try:
-        out_real = os.path.realpath(out_path)
-    except Exception:
-        out_real = out_path
+    out_norm = _norm_abs_path(out_path)
+    out_exists = os.path.exists(out_path)
+    matches = []
+    for fp in files:
+        if _norm_abs_path(fp) == out_norm or (out_exists and _same_file_target(fp, out_path)):
+            matches.append(fp)
+    if os.path.isfile(source):
+        if matches:
+            raise ValueError(tr('输出路径不能与输入文件相同，请换一个文件名'))
+    else:
+        for fp in matches:
+            if _norm_abs_path(fp) != out_norm:
+                raise ValueError(tr('输出路径不能与输入文件相同，请换一个文件名'))
+        if out_exists and not any(_norm_abs_path(fp) == out_norm for fp in files):
+            if output_conflicts_with_input_tree(out_path, [source]):
+                raise ValueError(tr('输出路径不能与输入文件相同，请换一个文件名'))
+        if out_exists:
+            for walk_root, _dirs, walk_files in os.walk(source, followlinks=False):
+                for wname in walk_files:
+                    wfp = os.path.join(walk_root, wname)
+                    if _norm_abs_path(wfp) != out_norm and _same_file_target(wfp, out_path):
+                        raise ValueError(tr('输出路径不能与输入文件相同，请换一个文件名'))
     kept = []
     for fp in files:
-        try:
-            same = os.path.normcase(os.path.realpath(fp)) == os.path.normcase(out_real)
-        except Exception:
-            same = False
-        if os.path.isfile(source) and same:
-            raise ValueError(tr('输出路径不能与输入文件相同，请换一个文件名'))
-        if same:
+        if _norm_abs_path(fp) == out_norm:
             continue
         rel = os.path.relpath(fp, base).replace(os.sep, '/')
         if '\n' in rel or '\r' in rel:
@@ -164,7 +231,7 @@ def make_manifest(source, out_path, fmt='sha256sum', progress=None):
     if out_dir and not os.path.isdir(out_dir):
         os.makedirs(out_dir, exist_ok=True)
     if fmt == 'sha256sum':
-        with open(out_path, 'w', encoding='utf-8', newline='\n') as f:
+        with open(out_path, 'w', encoding='utf-8', errors='surrogateescape', newline='\n') as f:
             for rel, rep in rows:
                 prefix = ''
                 out_rel = rel
@@ -173,7 +240,7 @@ def make_manifest(source, out_path, fmt='sha256sum', progress=None):
                     out_rel = rel.replace('\\', '\\\\')
                 f.write(f"{prefix}{rep.hashes.get('sha256', '')}  {out_rel}\n")
     else:
-        with open(out_path, 'w', encoding='utf-8-sig', newline='') as f:
+        with open(out_path, 'w', encoding='utf-8-sig', errors='surrogateescape', newline='') as f:
             w = csv.writer(f)
             w.writerow(['path', 'size', 'md5', 'sha1', 'sha256', 'kind', 'verdict'])
             for rel, rep in rows:
@@ -212,11 +279,17 @@ def _unescape_gnu_name(name):
     return ''.join(out)
 
 def load_manifest(path):
+    entries, _bad = _parse_manifest(path)
+    return entries
+
+
+def _parse_manifest(path):
     entries = []
+    bad = []
     text = _read_manifest_text(path)
-    csv_entries = _load_csv_manifest(text)
-    if csv_entries is not None:
-        return csv_entries
+    csv_parsed = _load_csv_manifest(text)
+    if csv_parsed is not None:
+        return csv_parsed
     lines = text.splitlines()
     i = 0
     while i < len(lines):
@@ -224,6 +297,8 @@ def load_manifest(path):
         s = raw_line.strip()
         i += 1
         if not s or s.startswith('#'):
+            continue
+        if re.match(r'^Algorithm\s+Hash\s+Path\s*$', s, re.I) or re.fullmatch(r'[-\s]+', s):
             continue
         m = re.match(r'^\\?([0-9a-fA-F]{32,128}) ([ *])(.+)$', raw_line)
         if m:
@@ -247,24 +322,40 @@ def load_manifest(path):
                 t = lines[i].strip()
                 if not t:
                     break
-                mh = re.match('^Hash\\s*:\\s*([0-9a-fA-F]+)$', t, re.I)
-                mp = re.match('^Path\\s*:\\s*(.+)$', t, re.I)
+                if re.match('^Algorithm\\s*:', t, re.I):
+                    break
+                mh = re.match('^Hash\\s*:\\s*(.*)$', t, re.I)
+                mp = re.match('^Path\\s*:\\s*(.*)$', t, re.I)
                 if mh:
-                    hash_val = mh.group(1).lower()
-                if mp:
-                    path_val = mp.group(1).strip()
+                    val = mh.group(1).strip()
+                    if val:
+                        hash_val = val.lower()
+                elif mp:
+                    val = mp.group(1).strip()
+                    if val:
+                        path_val = val
                 i += 1
             if hash_val and path_val:
                 entries.append((hash_val, path_val))
+            else:
+                bad.append(s[:200])
             continue
         m = re.match('^(SHA256|SHA1|MD5)\\s+([0-9a-fA-F]{32,128})\\s+(.+)$', s, re.I)
         if m:
             entries.append((m.group(2).lower(), m.group(3).strip()))
             continue
-    return entries
+        bad.append(s[:200])
+    return entries, bad
+
+
+def _safe_display_text(value):
+    if not isinstance(value, str):
+        return value
+    return value.encode('utf-8', 'surrogateescape').decode('utf-8', 'replace')
+
 
 def verify_manifest(manifest_path, base_dir=None):
-    entries = load_manifest(manifest_path)
+    entries, bad = _parse_manifest(manifest_path)
     if not entries:
         raise ValueError(tr('清单中没有可识别的哈希条目'))
     base = os.path.abspath(base_dir) if base_dir else os.path.dirname(os.path.abspath(manifest_path))
@@ -272,8 +363,8 @@ def verify_manifest(manifest_path, base_dir=None):
     for digest, name in entries:
         fp = name if os.path.isabs(name) else os.path.normpath(os.path.join(base, name))
         algo = {32: 'md5', 40: 'sha1', 64: 'sha256'}.get(len(digest))
-        item = {'name': name, 'path': fp, 'expected': digest, 'actual': '', 'status': 'ok'}
-        if not algo:
+        item = {'name': _safe_display_text(name), 'path': _safe_display_text(fp), 'expected': digest, 'actual': '', 'status': 'ok'}
+        if not algo or not re.fullmatch('[0-9a-f]+', digest):
             item['status'] = 'bad_format'
         elif not os.path.isfile(fp):
             item['status'] = 'missing'
@@ -288,10 +379,12 @@ def verify_manifest(manifest_path, base_dir=None):
             item['actual'] = h.hexdigest()
             item['status'] = 'ok' if item['actual'] == digest else 'mismatch'
         results.append(item)
+    for raw in bad:
+        results.append({'name': _safe_display_text(raw), 'path': '', 'expected': '', 'actual': '', 'status': 'bad_format'})
     summary = {'ok': 0, 'mismatch': 0, 'missing': 0, 'bad_format': 0}
     for it in results:
         summary[it['status']] = summary.get(it['status'], 0) + 1
-    return {'manifest': manifest_path, 'base': base, 'entries': results, 'summary': summary}
+    return {'manifest': safe_display_text(manifest_path), 'base': safe_display_text(base), 'entries': results, 'summary': summary}
 
 def _sorted_reports(reports):
     return sorted(reports, key=lambda r: (-VERDICT_RANK.get(r.verdict, 0), os.path.basename(r.path).lower()))

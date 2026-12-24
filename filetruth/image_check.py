@@ -306,39 +306,93 @@ def _png_check(report, data):
             w, h = struct.unpack('>II', payload[:8])
             dims = (w, h)
         elif typ in (b'tEXt', b'iTXt', b'zTXt'):
-            if skipped_text or ln > MAX_PNG_TEXT_CHUNK or text_bytes + ln > MAX_PNG_TEXT_BYTES:
+            if skipped_text or ln > MAX_PNG_TEXT_CHUNK:
                 if not skipped_text:
                     report.add('info', tr('PNG 文本块体积过大，已跳过'))
                     skipped_text = True
             else:
-                text_bytes += ln
                 pb = payload.tobytes()
+                budget = MAX_PNG_TEXT_BYTES - text_bytes
                 if typ == b'tEXt' and ln >= 3:
-                    if b'\x00' in pb:
+                    if len(pb) > budget:
+                        if not skipped_text:
+                            report.add('info', tr('PNG 文本块体积过大，已跳过'))
+                            skipped_text = True
+                    elif b'\x00' in pb:
+                        text_bytes += len(pb)
                         key, val = pb.split(b'\x00', 1)
                         texts.append((key.decode('latin-1', 'replace'), val.decode('latin-1', 'replace')))
                 elif typ == b'iTXt' and ln >= 3:
-                    parts = pb.split(b'\x00', 5)
-                    if len(parts) >= 5:
-                        key = parts[0].decode('latin-1', 'replace')
-                        val = parts[-1].decode('utf-8', 'replace')
-                        texts.append((key, val))
+                    if b'\x00' in pb:
+                        key_b, rest = pb.split(b'\x00', 1)
+                        if len(rest) >= 2:
+                            comp_flag = rest[0]
+                            comp_method = rest[1]
+                            rem = rest[2:]
+                            lang_end = rem.find(b'\x00')
+                            trans_end = rem.find(b'\x00', lang_end + 1) if lang_end >= 0 else -1
+                            if trans_end >= 0:
+                                text_raw = rem[trans_end + 1:]
+                                key = key_b.decode('latin-1', 'replace')
+                                val = None
+                                if comp_flag == 0:
+                                    if len(text_raw) <= budget:
+                                        text_bytes += len(text_raw)
+                                        val = text_raw.decode('utf-8', 'replace')
+                                    elif not skipped_text:
+                                        report.add('info', tr('PNG 文本块体积过大，已跳过'))
+                                        skipped_text = True
+                                elif comp_flag == 1 and comp_method == 0:
+                                    if budget <= 0:
+                                        if not skipped_text:
+                                            report.add('info', tr('PNG 文本块体积过大，已跳过'))
+                                            skipped_text = True
+                                    else:
+                                        try:
+                                            dec = zlib.decompressobj()
+                                            raw = dec.decompress(text_raw, budget + 1)
+                                            if len(raw) > budget or dec.unconsumed_tail or not dec.eof:
+                                                if not skipped_text:
+                                                    report.add('info', tr('PNG 文本块体积过大，已跳过'))
+                                                    skipped_text = True
+                                            else:
+                                                text_bytes += len(raw)
+                                                val = raw.decode('utf-8', 'replace')
+                                        except Exception:
+                                            val = None
+                                    if val is None and not skipped_text:
+                                        report.add('info', tr('PNG 压缩文本块无法解析，已跳过'))
+                                elif not skipped_text:
+                                    report.add('info', tr('PNG 压缩文本块无法解析，已跳过'))
+                                if val is not None:
+                                    texts.append((key, val))
                 elif typ == b'zTXt':
                     if b'\x00' in pb:
                         key, rest = pb.split(b'\x00', 1)
-                        val = ''
-                        try:
-                            dec = zlib.decompressobj()
-                            raw = dec.decompress(rest[1:], MAX_PNG_TEXT_BYTES + 1)
-                            if len(raw) > MAX_PNG_TEXT_BYTES or dec.unconsumed_tail or not dec.eof:
-                                if not skipped_text:
-                                    report.add('info', tr('PNG 文本块体积过大，已跳过'))
-                                    skipped_text = True
-                            else:
-                                val = raw.decode('latin-1', 'replace')
-                        except Exception:
-                            val = ''
-                        texts.append((key.decode('latin-1', 'replace'), val))
+                        if len(rest) >= 1 and rest[0] != 0:
+                            report.add('info', tr('PNG 压缩文本块无法解析，已跳过'))
+                        elif budget <= 0:
+                            if not skipped_text:
+                                report.add('info', tr('PNG 文本块体积过大，已跳过'))
+                                skipped_text = True
+                        else:
+                            val = None
+                            try:
+                                dec = zlib.decompressobj()
+                                raw = dec.decompress(rest[1:], budget + 1)
+                                if len(raw) > budget or dec.unconsumed_tail or not dec.eof:
+                                    if not skipped_text:
+                                        report.add('info', tr('PNG 文本块体积过大，已跳过'))
+                                        skipped_text = True
+                                else:
+                                    text_bytes += len(raw)
+                                    val = raw.decode('latin-1', 'replace')
+                            except Exception:
+                                val = None
+                            if val is None and not skipped_text:
+                                report.add('info', tr('PNG 压缩文本块无法解析，已跳过'))
+                            elif val is not None:
+                                texts.append((key.decode('latin-1', 'replace'), val))
         i += 12 + ln
         if typ == b'IEND':
             seen_iend = True
@@ -544,28 +598,119 @@ def _bmp_check(report, data):
         elif declared > len(data):
             report.add('warn', tr('BMP 头部声明的文件长度大于实际长度，文件可能被截断'))
 
+def _gif_skip_subblocks(data, pos):
+    n = len(data)
+    while pos < n:
+        sz = data[pos]
+        pos += 1
+        if sz == 0:
+            return pos
+        pos += sz
+        if pos > n:
+            return -1
+    return -1
+
+
+def _gif_end(data):
+    n = len(data)
+    if n < 13 or data[:6] not in (b'GIF87a', b'GIF89a'):
+        return (-1, 'bad')
+    packed = data[10]
+    pos = 13
+    if packed & 0x80:
+        pos += 3 * (1 << ((packed & 7) + 1))
+    if pos > n:
+        return (-1, 'truncated')
+    while pos < n:
+        b = data[pos]
+        if b == 0x3B:
+            return (pos + 1, 'ok')
+        if b == 0x21:
+            if pos + 2 > n:
+                return (-1, 'truncated')
+            pos += 2
+            pos = _gif_skip_subblocks(data, pos)
+            if pos < 0:
+                return (-1, 'truncated')
+            continue
+        if b == 0x2C:
+            if pos + 10 > n:
+                return (-1, 'truncated')
+            packed = data[pos + 9]
+            pos += 10
+            if packed & 0x80:
+                pos += 3 * (1 << ((packed & 7) + 1))
+            if pos >= n:
+                return (-1, 'truncated')
+            pos += 1
+            pos = _gif_skip_subblocks(data, pos)
+            if pos < 0:
+                return (-1, 'truncated')
+            continue
+        return (-1, 'bad')
+    return (-1, 'truncated')
+
+
+def _gif_check(report, data):
+    end, status = _gif_end(data)
+    if status == 'ok':
+        if end < len(data):
+            tail = data[end:]
+            report.add('warn', tr('GIF 末尾附加了 ') + f'{len(tail)}' + tr(' 字节额外数据'), _describe_tail(tail))
+    elif status == 'truncated':
+        report.add('warn', tr('GIF 结束标记异常或末尾有额外数据'), tr('正常 GIF 应以 0x3B 结尾') + tr('（未找到完整的结束标记，文件可能被截断）'))
+    else:
+        report.add('warn', tr('GIF 结束标记异常或末尾有额外数据'), tr('正常 GIF 应以 0x3B 结尾') + tr('（解析到未知或损坏的数据块）'))
+
+
+def _is_pillow_text_limit_error(e):
+    msg = str(e)
+    return ('MAX_TEXT_CHUNK' in msg or 'MAX_TEXT_MEMORY' in msg
+            or ('Decompressed data too large' in msg) or ('Text chunk' in msg and 'large' in msg))
+
+
 def analyze_image(report, data, path):
     if Image is None:
         report.add('info', tr('未安装 Pillow，跳过图片结构检测'))
         return
     im = None
+    pillow_text_skipped = False
     try:
         probe = Image.open(io.BytesIO(data))
         probe.verify()
     except Exception as e:
-        report.add('danger', tr('图片未通过完整性校验'), f'{type(e).__name__}: {e}')
+        if report.kind == 'png' and _is_pillow_text_limit_error(e):
+            pillow_text_skipped = True
+        else:
+            report.add('danger', tr('图片未通过完整性校验'), f'{type(e).__name__}: {e}')
     try:
         im = Image.open(io.BytesIO(data))
+    except Exception as e:
+        im = None
+        if report.kind == 'png' and _is_pillow_text_limit_error(e):
+            pillow_text_skipped = True
+        else:
+            report.add('warn', tr('图片解码失败或不完整（可能被截断或损坏）'), f'{type(e).__name__}: {e}')
+    if im is not None:
         if im.width * im.height > MAX_DECODE_PIXELS:
             report.add('info', tr('图片像素过大，已跳过完整解码'), f'{im.width} x {im.height}')
             im = None
         else:
-            im.load()
-            report.fact(tr('尺寸'), f'{im.width} x {im.height}')
-            report.fact(tr('色彩模式'), im.mode)
-            report.add('ok', tr('图片可以正常解码'), f'{im.format}  {im.width} x {im.height}  {im.mode}')
-    except Exception as e:
-        report.add('warn', tr('图片解码失败或不完整（可能被截断或损坏）'), f'{type(e).__name__}: {e}')
+            try:
+                im.load()
+            except Exception as e:
+                if report.kind == 'png' and _is_pillow_text_limit_error(e):
+                    pillow_text_skipped = True
+                    report.fact(tr('尺寸'), f'{im.width} x {im.height}')
+                    report.fact(tr('色彩模式'), im.mode)
+                else:
+                    report.add('warn', tr('图片解码失败或不完整（可能被截断或损坏）'), f'{type(e).__name__}: {e}')
+            else:
+                report.fact(tr('尺寸'), f'{im.width} x {im.height}')
+                report.fact(tr('色彩模式'), im.mode)
+                report.add('ok', tr('图片可以正常解码'), f'{im.format}  {im.width} x {im.height}  {im.mode}')
+    if pillow_text_skipped:
+        report.add('info', tr('PNG 文本块超出 Pillow 解析上限，已跳过文本解析'), tr('图像像素仍按正常流程检查'))
     if im is not None:
         _check_exif(report, im)
     _scan_xmp(report, data)
@@ -581,8 +726,7 @@ def analyze_image(report, data, path):
     elif kind == 'bmp':
         _bmp_check(report, data)
     elif kind == 'gif':
-        if data and data[-1] != 59:
-            report.add('warn', tr('GIF 结束标记异常或末尾有额外数据'), tr('正常 GIF 应以 0x3B 结尾'))
+        _gif_check(report, data)
     if im is not None:
         try:
             from .screenshot_check import check_screenshot

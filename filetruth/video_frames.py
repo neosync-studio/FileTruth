@@ -26,8 +26,53 @@ def _tail_text(text, limit=180):
     return s[-limit:]
 
 
+def _parse_freezes(err, duration=None):
+    freezes = []
+    pending_start = None
+    pending_duration = None
+    for m in re.finditer(r'freeze_(start|duration|end):\s*([0-9]+(?:\.[0-9]+)?)', err or ''):
+        kind = m.group(1)
+        try:
+            t = round(float(m.group(2)), 2)
+        except Exception:
+            continue
+        if kind == 'start':
+            if pending_start is not None:
+                prior_end = None
+                if pending_duration is not None and pending_duration > 0:
+                    prior_end = pending_start + pending_duration
+                elif duration is not None and duration >= pending_start:
+                    prior_end = duration
+                if prior_end is not None and prior_end >= pending_start:
+                    freezes.append((pending_start, round(prior_end, 2)))
+            pending_start = t
+            pending_duration = None
+        elif kind == 'duration' and pending_start is not None:
+            pending_duration = t
+        elif kind == 'end' and pending_start is not None:
+            if t >= pending_start:
+                freezes.append((pending_start, t))
+            pending_start = None
+            pending_duration = None
+    if pending_start is not None:
+        end = None
+        if pending_duration is not None and pending_duration > 0:
+            end = pending_start + pending_duration
+        elif duration is not None and duration >= pending_start:
+            end = duration
+        if end is None:
+            end = pending_start
+        if end >= pending_start:
+            freezes.append((pending_start, round(end, 2)))
+    return freezes
+
+
 def analyze_video_frames(rep, path):
     if rep.kind != 'mp4':
+        return
+    if getattr(rep, '_has_video_track', None) is False:
+        rep.video_frames = {'available': True, 'decoded': False, 'audio_only': True}
+        rep.add('info', tr('未检测到视频轨（可能是纯音频 M4A），已跳过视频帧分析'), tr('文件容器只包含音频轨，无需执行视频滤镜分析'))
         return
     exe = find_ffmpeg()
     if not exe:
@@ -60,12 +105,11 @@ def analyze_video_frames(rep, path):
             black.append((round(float(m.group(1)), 2), round(float(m.group(2)), 2)))
         except Exception:
             pass
-    freezes = []
-    for m in re.finditer(r'freeze_start:\s*([0-9]+(?:\.[0-9]+)?)\s*freeze_end:\s*([0-9]+(?:\.[0-9]+)?)', err):
-        try:
-            freezes.append((round(float(m.group(1)), 2), round(float(m.group(2)), 2)))
-        except Exception:
-            pass
+    starts_n = len(re.findall(r'freeze_start:', err))
+    ends_n = len(re.findall(r'freeze_end:', err))
+    freezes = _parse_freezes(err)
+    if starts_n > ends_n:
+        freezes = _parse_freezes(err, _probe_duration(exe, path))
     decoded = rc == 0 or bool(scenes or black or freezes) or ('frame=' in err)
     if not decoded:
         rep.video_frames = {'available': True, 'decoded': False, 'error': _tail_text(err, 160)}
@@ -106,7 +150,32 @@ def _probe_duration(exe, path):
     return None
 
 
-def export_video_thumbnails(path, out_dir, times=None, max_frames=6, width=640):
+def _same_target(cand, target):
+    try:
+        if os.path.normcase(os.path.abspath(cand)) == os.path.normcase(os.path.abspath(target)):
+            return True
+        return os.path.exists(cand) and os.path.exists(target) and os.path.samefile(cand, target)
+    except OSError:
+        return False
+
+
+def _unique_frame_path(out_dir, name, path, avoid_paths):
+    stem, ext = os.path.splitext(name)
+    n = 0
+    while True:
+        cand = os.path.join(out_dir, name if n == 0 else f'{stem}_{n}{ext}')
+        blocked = os.path.lexists(cand) or _same_target(cand, path)
+        if not blocked:
+            for ap in avoid_paths or ():
+                if ap and _same_target(cand, ap):
+                    blocked = True
+                    break
+        if not blocked:
+            return cand
+        n += 1
+
+
+def export_video_thumbnails(path, out_dir, times=None, max_frames=6, width=640, avoid_paths=None):
     exe = find_ffmpeg()
     if not exe:
         raise RuntimeError(tr('未检测到 ffmpeg，无法导出视频帧缩略图'))
@@ -126,7 +195,8 @@ def export_video_thumbnails(path, out_dir, times=None, max_frames=6, width=640):
     out = []
     stem = re.sub(r'[^A-Za-z0-9_-]+', '_', os.path.splitext(os.path.basename(path))[0]) or 'video'
     for i, t in enumerate(times, 1):
-        dst = os.path.join(out_dir, f'{stem}_frame_{i:02d}_{t:.2f}s.jpg')
+        base_name = f'{stem}_frame_{i:02d}_{t:.2f}s.jpg'
+        dst = _unique_frame_path(out_dir, base_name, path, avoid_paths)
         rc, so, se = _run([exe, '-y', '-v', 'error', '-ss', f'{t:.3f}', '-i', path, '-frames:v', '1', '-vf', f'scale={int(width)}:-2:force_original_aspect_ratio=decrease', dst], timeout=20)
         if rc == 0 and os.path.isfile(dst) and os.path.getsize(dst) > 0:
             out.append({'time': t, 'path': os.path.abspath(dst), 'size': os.path.getsize(dst)})

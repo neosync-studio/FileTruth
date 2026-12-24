@@ -1,7 +1,9 @@
 from .i18n import tr
 
 import os
+import re
 import zipfile
+from .util import safe_display_text
 KIND_LABEL = {'jpeg': tr('JPEG 图片'), 'png': tr('PNG 图片'), 'gif': tr('GIF 图片'), 'bmp': tr('BMP 图片'), 'webp': tr('WebP 图片'), 'tiff': tr('TIFF 图片'), 'pdf': tr('PDF 文档'), 'pe': tr('Windows 可执行文件 (PE)'), 'elf': tr('Linux 可执行文件 (ELF)'), 'zip': tr('ZIP 压缩包'), 'docx': tr('Word 文档 (docx)'), 'xlsx': tr('Excel 表格 (xlsx)'), 'pptx': tr('PowerPoint 演示文稿 (pptx)'), 'apk': tr('Android 安装包 (apk)'), 'jar': tr('Java 包 (jar)'), 'ole': tr('旧版 Office / MSI 复合文档 (OLE)'), 'rar': tr('RAR 压缩包'), '7z': tr('7z 压缩包'), 'gzip': tr('GZIP 压缩数据'), 'mp4': tr('MP4 / MOV 视频'), 'wav': tr('WAV 音频'), 'mp3': tr('MP3 音频'), 'sqlite': tr('SQLite 数据库'), 'text': tr('文本文件'), 'unknown': tr('未识别格式'), 'lnk': tr('Windows 快捷方式 (.lnk)'), 'url': tr('Internet 快捷方式 (.url)'), 'reg': tr('Windows 注册表脚本 (.reg)'), 'script': tr('可执行脚本'), 'hta': tr('HTML 应用程序 (.hta)'), 'html': tr('HTML 网页'), 'diskimage': tr('磁盘/光盘映像')}
 IMAGE_KINDS = {'jpeg', 'png', 'gif', 'bmp', 'webp', 'tiff'}
 ZIP_KINDS = {'zip', 'docx', 'xlsx', 'pptx', 'apk', 'jar'}
@@ -103,6 +105,8 @@ def _looks_mp4(d):
         else:
             size = raw_size
         if typ in (b'ftyp', b'styp', b'moov', b'moof'):
+            if size < header or i + size > n:
+                return seen_media
             return True
         if typ not in (b'free', b'skip', b'wide', b'mdat', b'uuid', b'pnot', b'pdin', b'sidx', b'emsg', b'prft'):
             return seen_media
@@ -115,6 +119,44 @@ def _looks_mp4(d):
             return seen_media
     return seen_media
 
+_HTML_LEAD_TAGS = {'html', 'head', 'body', 'title', 'form', 'iframe', 'script', 'meta', 'style', 'link', 'table', 'div', 'p', 'span', 'a', 'img', 'input', 'button', 'textarea', 'select', 'center', 'font', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'br', 'hr', 'pre', 'code', 'embed', 'object', 'video', 'audio', 'svg', 'template', 'section', 'article', 'header', 'footer', 'nav', 'main', 'canvas', 'noscript', 'base'}
+
+
+def _looks_bmp(d):
+    if len(d) < 26 or d[:2] != b'BM':
+        return False
+    if d[6:8] != b'\x00\x00' or d[8:10] != b'\x00\x00':
+        return False
+    off = int.from_bytes(d[10:14], 'little')
+    dib = int.from_bytes(d[14:18], 'little')
+    if dib not in (12, 16, 40, 52, 56, 64, 108, 124):
+        return False
+    return off >= 14 + dib
+
+
+def _looks_id3_header(d):
+    if len(d) < 10 or d[:3] != b'ID3':
+        return False
+    if d[3] not in (2, 3, 4) or d[4] == 0xFF:
+        return False
+    if any(b & 0x80 for b in d[6:10]):
+        return False
+    return True
+
+
+def _looks_html_lead(low):
+    lead = low.lstrip()
+    while lead.startswith('<!--'):
+        end = lead.find('-->')
+        if end < 0:
+            break
+        lead = lead[end + 3:].lstrip()
+    if lead.startswith('<!doctype html'):
+        return True
+    mt = re.match(r'<([a-z][a-z0-9:-]*)(?=[\s/>])', lead)
+    return bool(mt and mt.group(1) in _HTML_LEAD_TAGS)
+
+
 def detect_kind(path, data):
     d = data
     if d[:3] == b'\xff\xd8\xff':
@@ -123,7 +165,7 @@ def detect_kind(path, data):
         return 'png'
     if d[:6] in (b'GIF87a', b'GIF89a'):
         return 'gif'
-    if d[:2] == b'BM' and len(d) > 18:
+    if _looks_bmp(d):
         return 'bmp'
     if d[:4] == b'RIFF' and d[8:12] == b'WEBP':
         return 'webp'
@@ -137,7 +179,7 @@ def detect_kind(path, data):
             return 'pe'
     if d[:4] in (b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08'):
         return classify_zip(path)
-    if d[:4] == b'Rar!':
+    if d[:7] == b'Rar!\x1a\x07\x00' or d[:8] == b'Rar!\x1a\x07\x01\x00':
         return 'rar'
     if d[:6] == b"7z\xbc\xaf'\x1c":
         return '7z'
@@ -149,7 +191,7 @@ def detect_kind(path, data):
         return 'mp4'
     if d[:4] == b'RIFF' and d[8:12] == b'WAVE':
         return 'wav'
-    if d[:3] == b'ID3' or d[:2] in (b'\xff\xfb', b'\xff\xf3', b'\xff\xf2'):
+    if _looks_id3_header(d) or d[:2] in (b'\xff\xfb', b'\xff\xf3', b'\xff\xf2'):
         return 'mp3'
     if d[:16] == b'SQLite format 3\x00':
         return 'sqlite'
@@ -165,14 +207,20 @@ def detect_kind(path, data):
         return 'pdf'
     if _is_text(d):
         low = _decode_text_low(d)
-        if ext == '.url' and '[internetshortcut]' in low:
+        if '[internetshortcut]' in low:
             return 'url'
-        if ext == '.reg' and ('windows registry editor version' in low[:120] or 'regedit4' in low[:120]):
+        if 'windows registry editor version' in low[:120] or 'regedit4' in low[:120]:
             return 'reg'
+        if '<hta:application' in low:
+            return 'hta'
         if ext == '.hta':
             return 'hta'
         if ext in SCRIPT_EXTS:
+            if _looks_html_lead(low):
+                return 'html'
             return 'script'
+        if _looks_html_lead(low):
+            return 'html'
         if ext in ('.html', '.htm'):
             if any(x in low for x in ('<html', '<!doctype html', '<script', '<body', '<form', '<iframe', '<div', '<meta', '<a ')):
                 return 'html'
@@ -184,7 +232,7 @@ def detect_kind(path, data):
     return 'unknown'
 
 def check_extension(report, path, kind):
-    name = os.path.basename(path)
+    name = safe_display_text(os.path.basename(path))
     ext = report.ext
     if name.lower().count('.') >= 2:
         parts = name.lower().split('.')

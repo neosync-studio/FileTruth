@@ -34,21 +34,20 @@ def _cstr(data, off, limit=260):
     return data[off:end].decode('utf-8', 'replace')
 
 def _pe_checksum(data, ck_off):
-
-    def s(buf):
-        if len(buf) % 2:
-            buf = buf + b'\x00'
-        arr = array.array('H')
-        arr.frombytes(buf)
-        return sum(arr)
-    try:
-        total = s(data[:ck_off]) + s(data[ck_off + 4:])
-    except Exception:
-        return None
-    total = (total & 65535) + (total >> 16)
-    total = (total & 65535) + (total >> 16)
-    total = total + len(data) & 65535
-    return total
+    total = 0
+    n = len(data)
+    i = 0
+    while i + 1 < n:
+        if i == ck_off or i == ck_off + 2:
+            i += 2
+            continue
+        total += data[i] | (data[i + 1] << 8)
+        i += 2
+    if i < n:
+        total += data[i]
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return (total + n) & 0xFFFFFFFF
 
 def _authenticode(path):
     script = '\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$ErrorActionPreference = \'SilentlyContinue\'\n$p = $env:FT_TARGET\n$s = Get-AuthenticodeSignature -LiteralPath $p\nif ($null -eq $s) { Write-Output \'{"status":"Unavailable"}\'; exit 0 }\n$c = $s.SignerCertificate\n$t = $s.TimeStamperCertificate\n$subj = \'\'; $iss = \'\'; $nb = \'\'; $na = \'\'; $tp = \'\'\nif ($c) {\n  $subj = [string]$c.Subject\n  $iss = [string]$c.Issuer\n  $nb = $c.NotBefore.ToString(\'yyyy-MM-dd\')\n  $na = $c.NotAfter.ToString(\'yyyy-MM-dd\')\n  $tp = [string]$c.Thumbprint\n}\n$o = [ordered]@{\n  status = [string]$s.Status\n  message = [string]$s.StatusMessage\n  subject = $subj\n  issuer = $iss\n  not_before = $nb\n  not_after = $na\n  thumbprint = $tp\n  timestamped = [bool]$t\n}\n$o | ConvertTo-Json -Compress\n'
@@ -195,6 +194,11 @@ def analyze_pe(report, data, path):
     for s in sections:
         start = s['rptr']
         end = start + s['rsize']
+        nm_trunc = s['name'] or tr('(无名)')
+        if s['rsize'] > 0 and end > len(data) and (start >= len(data) or end - len(data) > 8):
+            avail = max(0, len(data) - start) if start < len(data) else 0
+            report.add('warn', tr('PE 节区 ') + f'{nm_trunc}' + tr(' 数据被截断'),
+                       tr('声明大小 ') + f"{s['rsize']:,}" + tr('，实际可用 ') + f'{avail:,}' + tr(' 字节，文件可能被截断或节区表被篡改'))
         if 0 < start < len(data):
             chunk = data[start:min(end, len(data))]
             ent = _entropy(chunk) if len(chunk) >= 512 else 0.0
@@ -269,7 +273,7 @@ def analyze_pe(report, data, path):
         report.fact(tr('数字证书表'), tr('偏移 0x') + f'{cert_off:X}' + tr('，大小 ') + f'{cert_size:,}' + tr(' 字节'))
     if checksum_stored == 0:
         report.add('info', tr('PE 头部校验和为 0（未写入）'), tr('很多第三方程序不写校验和，属于常见情况'))
-    elif len(data) <= 600 * 1024 * 1024:
+    elif len(data) == int(getattr(report, 'size', len(data)) or 0) and len(data) <= 600 * 1024 * 1024:
         calc = _pe_checksum(data, opt + 64)
         if calc is not None:
             if calc == checksum_stored:

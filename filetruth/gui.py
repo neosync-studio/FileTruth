@@ -2,16 +2,17 @@ from .i18n import tr
 
 import os
 import queue
+import shutil
 import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from . import shellmenu
-from .batch import collect_files, export_csv, export_html, make_manifest, verify_manifest
+from .batch import collect_files, export_csv, export_html, make_manifest, output_conflicts_with_input_tree, verify_manifest
 from .case import CaseError, create_case, verify_case
 from .engine import analyze_file, compare_files, compare_with_hash
 from .report_text import render_compare, render_segments
-from .util import human_size
+from .util import human_size, safe_display_text
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
     HAS_DND = True
@@ -35,6 +36,28 @@ def _same_target(a, b):
         return os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)
     except OSError:
         return False
+
+
+def _preview_subsample_factor(width, height, max_w=390, max_h=520):
+    try:
+        w = float(width)
+        h = float(height)
+    except (TypeError, ValueError):
+        return 1
+    if w <= 0 or h <= 0:
+        return 1
+    return max(1, int(max(w / float(max_w), h / float(max_h)) + 0.999))
+
+
+def _unique_save_path(dst_dir, name, blocked=()):
+    stem, ext = os.path.splitext(name)
+    n = 0
+    while True:
+        cand = os.path.join(dst_dir, name if n == 0 else f'{stem}_{n}{ext}')
+        conflict = os.path.lexists(cand) or any(_same_target(cand, p) for p in blocked)
+        if not conflict:
+            return cand
+        n += 1
 
 class App:
 
@@ -238,12 +261,12 @@ class App:
         if rep.kind not in ('jpeg', 'png', 'webp', 'bmp'):
             messagebox.showinfo(tr('提示'), tr('热力图仅支持 JPEG/PNG/WebP/BMP 图片'))
             return
+        outdir = None
         try:
             import tempfile
             from .screenshot_check import render_heatmap, render_forensic_maps
-            outdir = os.path.join(tempfile.gettempdir(), 'filetruth_heatmap')
-            os.makedirs(outdir, exist_ok=True)
-            stem = os.path.splitext(os.path.basename(path))[0]
+            outdir = tempfile.mkdtemp(prefix='filetruth_heatmap_')
+            stem = safe_display_text(os.path.splitext(os.path.basename(path))[0])
             out = os.path.join(outdir, stem + '_heatmap.png')
             stats = render_heatmap(path, out, kind=rep.kind)
             maps = None
@@ -252,10 +275,12 @@ class App:
             except Exception:
                 maps = None
         except Exception as e:
+            if outdir:
+                shutil.rmtree(outdir, ignore_errors=True)
             messagebox.showerror(tr('生成热力图失败'), str(e))
             return
         win = tk.Toplevel(self.root)
-        win.title(tr('图片取证线索 · ') + os.path.basename(path))
+        win.title(tr('图片取证线索 · ') + safe_display_text(os.path.basename(path)))
         win.configure(bg=BG)
         win.geometry('1220x700')
         tip = tr('热力图暖色（黄/红）表示局部纹理或重压缩误差更异常。ELA 与 JPEG Ghost 仅为调查线索，可能导致误判，不能单独作为二次保存或篡改的绝对证据。')
@@ -275,7 +300,7 @@ class App:
             try:
                 photo = tk.PhotoImage(file=png_path)
                 max_w, max_h = 390, 520
-                factor = max(1, int(max(w / float(max_w), h / float(max_h)) + 0.999))
+                factor = _preview_subsample_factor(photo.width() or w, photo.height() or h, max_w, max_h)
                 if factor > 1:
                     photo = photo.subsample(factor, factor)
                 lbl = tk.Label(col, image=photo, bg='#111827')
@@ -290,6 +315,13 @@ class App:
             tk.Label(win, text=info_txt, font=('Microsoft YaHei UI', 9), bg=BG, fg='#6b7280', anchor='w').pack(fill='x', padx=14, pady=(2, 0))
         btns = tk.Frame(win, bg=BG)
         btns.pack(fill='x', padx=14, pady=10)
+        def _cleanup_heat():
+            shutil.rmtree(outdir, ignore_errors=True)
+        def close_heat():
+            try:
+                win.destroy()
+            finally:
+                _cleanup_heat()
         def save_heat():
             dst_dir = filedialog.askdirectory(title=tr('选择保存线索图的文件夹'))
             if not dst_dir:
@@ -299,20 +331,21 @@ class App:
                 if maps:
                     targets.append((maps['ela_path'], stem + '_ela.png'))
                     targets.append((maps['ghost_path'], stem + '_jpeg_ghost.png'))
+                blocked = list(self.path_to_iid.keys()) + [path]
+                planned = []
                 for src, name in targets:
-                    dst = os.path.join(dst_dir, name)
-                    if _same_target(dst, path):
-                        messagebox.showerror(tr('保存失败'), tr('输出路径不能与输入文件相同，请换一个文件名'))
-                        return
-                for src, name in targets:
-                    dst = os.path.join(dst_dir, name)
+                    dst = _unique_save_path(dst_dir, name, blocked + planned)
+                    planned.append(dst)
+                for (src, name), dst in zip(targets, planned):
                     with open(src, 'rb') as fi, open(dst, 'wb') as fo:
                         fo.write(fi.read())
-                self._set_status(tr('线索图已保存: ') + dst_dir)
+                self._set_status(tr('线索图已保存: ') + safe_display_text(dst_dir))
             except Exception as e:
                 messagebox.showerror(tr('保存失败'), str(e))
         tk.Button(btns, text=tr('保存线索图…'), command=save_heat, font=('Microsoft YaHei UI', 10), bg='#2563eb', fg='white', activebackground='#1d4ed8', activeforeground='white', relief='flat', padx=14, pady=5, cursor='hand2').pack(side='left')
-        tk.Button(btns, text=tr('关闭'), command=win.destroy, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=14, pady=5, cursor='hand2').pack(side='right')
+        tk.Button(btns, text=tr('关闭'), command=close_heat, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=14, pady=5, cursor='hand2').pack(side='right')
+        win.protocol('WM_DELETE_WINDOW', close_heat)
+        win.bind('<Destroy>', lambda e: _cleanup_heat() if str(e.widget) == str(win) else None, add='+')
 
     def _compare_folders(self):
         a = filedialog.askdirectory(title=tr('选择文件夹 A（旧版本或基准）'))
@@ -338,7 +371,7 @@ class App:
                 return
             try:
                 blocked = any(_same_target(dst, e[k]) for e in res['entries'] for k in ('path_a', 'path_b') if e.get(k))
-                if blocked:
+                if blocked or output_conflicts_with_input_tree(dst, [a, b]):
                     messagebox.showerror(tr('保存失败'), tr('输出路径不能与输入文件相同，请换一个文件名'))
                     return
                 export_tree_compare_html(res, dst)
@@ -427,7 +460,13 @@ class App:
         refresh()
 
     def _make_manifest_file(self):
-        d = filedialog.askdirectory(title=tr('选择要生成校验清单的文件夹'))
+        choice = messagebox.askyesnocancel(tr('生成校验清单'), tr('是否为整个文件夹生成校验清单？是：选择文件夹；否：选择单个文件'))
+        if choice is None:
+            return
+        if choice:
+            d = filedialog.askdirectory(title=tr('选择要生成校验清单的文件夹'))
+        else:
+            d = filedialog.askopenfilename(title=tr('选择要生成校验清单的单个文件'))
         if not d:
             return
         dst = filedialog.asksaveasfilename(title=tr('保存校验清单'), defaultextension='.txt', initialfile='SHA256SUMS.txt', filetypes=[(tr('SHA256SUMS 文本或 CSV'), '*.txt *.csv')])
@@ -437,7 +476,7 @@ class App:
         try:
             info = make_manifest(d, dst, fmt)
             self._set_status(tr('校验清单已生成') + f" ({info['count']})")
-            messagebox.showinfo(tr('校验清单已生成'), tr('文件数量: ') + str(info['count']) + '\n' + tr('格式: ') + info['format'] + '\n' + tr('清单 SHA256: ') + info['sha256'] + '\n' + tr('路径: ') + info['path'])
+            messagebox.showinfo(tr('校验清单已生成'), tr('文件数量: ') + str(info['count']) + '\n' + tr('格式: ') + info['format'] + '\n' + tr('清单 SHA256: ') + info['sha256'] + '\n' + tr('路径: ') + safe_display_text(info['path']))
         except Exception as e:
             messagebox.showerror(tr('生成校验清单失败'), str(e))
 
@@ -456,7 +495,7 @@ class App:
             messagebox.showinfo(tr('提示'), tr('该文件没有可用的时间线事件'))
             return
         win = tk.Toplevel(self.root)
-        win.title(tr('文件时间线 · ') + os.path.basename(path))
+        win.title(tr('文件时间线 · ') + safe_display_text(os.path.basename(path)))
         win.configure(bg=BG)
         win.geometry('940x620')
         tk.Label(win, text=tr('文档身份卡：把文件系统时间与内容元数据时间放在同一条时间轴上，自动标出矛盾点。'), font=('Microsoft YaHei UI', 10), bg=BG, fg='#374151', anchor='w').pack(fill='x', padx=14, pady=(12, 4))
@@ -504,15 +543,15 @@ class App:
         if not path:
             messagebox.showinfo(tr('提示'), tr('请先在列表里选中一个文件'))
             return
-        dst = filedialog.asksaveasfilename(title=tr('保存证据包'), defaultextension='.ftcase', initialfile=os.path.splitext(os.path.basename(path))[0] + '.ftcase', filetypes=[(tr('FileTruth 证据包'), '*.ftcase')])
+        dst = filedialog.asksaveasfilename(title=tr('保存证据包'), defaultextension='.ftcase', initialfile=safe_display_text(os.path.splitext(os.path.basename(path))[0]) + '.ftcase', filetypes=[(tr('FileTruth 证据包'), '*.ftcase')])
         if not dst:
             return
-        if _same_target(dst, path):
+        if _same_target(dst, path) or any(_same_target(dst, p) for p in self.path_to_iid):
             messagebox.showerror(tr('保存失败'), tr('输出路径不能与输入文件相同，请换一个文件名'))
             return
         try:
             info = create_case(path, dst)
-            self._set_status(tr('证据包已生成: ') + os.path.basename(dst))
+            self._set_status(tr('证据包已生成: ') + safe_display_text(os.path.basename(dst)))
             messagebox.showinfo(tr('证据包已生成'), tr('证据包: ') + info['case'] + '\n' + tr('整包 SHA256: ') + info['package_sha256'] + '\n' + tr('证据文件数: ') + str(len(info['artifacts'])))
         except Exception as e:
             messagebox.showerror(tr('生成证据包失败'), str(e))
@@ -529,7 +568,7 @@ class App:
         if res['valid']:
             messagebox.showinfo(tr('证据包复验通过'), tr('清单、报告和证据文件均未被改动。') + '\n' + tr('整包 SHA256: ') + res['package_sha256'] + '\n' + tr('内容摘要 SHA256: ') + str(res['content_sha256']))
         else:
-            messagebox.showwarning(tr('证据包复验未通过'), tr('发现以下问题:') + '\n- ' + '\n- '.join(res['errors'][:10]))
+            messagebox.showwarning(tr('证据包复验未通过'), tr('发现以下问题:') + '\n- ' + '\n- '.join(safe_display_text(str(e)) for e in res['errors'][:10]))
 
     def _export_video_frames(self):
         path = self._current_path()
@@ -551,8 +590,8 @@ class App:
             vf = getattr(rep, 'video_frames', None) or {}
             times = list(vf.get('scenes') or [])[:6] if vf.get('decoded') and vf.get('scenes') else None
             frames = export_video_thumbnails(path, d, times=times, max_frames=6)
-            self._set_status(tr('视频帧缩略图已保存: ') + d)
-            messagebox.showinfo(tr('视频帧缩略图已保存'), tr('已导出 ') + str(len(frames)) + tr(' 张缩略图到 ') + d)
+            self._set_status(tr('视频帧缩略图已保存: ') + safe_display_text(d))
+            messagebox.showinfo(tr('视频帧缩略图已保存'), tr('已导出 ') + str(len(frames)) + tr(' 张缩略图到 ') + safe_display_text(d))
         except Exception as e:
             messagebox.showerror(tr('导出视频帧失败'), str(e))
 
@@ -591,7 +630,7 @@ class App:
                 return
             for fp in files:
                 self.add_file(fp)
-            self._set_status(tr('已加入文件夹 ') + f'{os.path.basename(path)}' + tr('：') + f'{len(files)}' + tr(' 个文件'))
+            self._set_status(tr('已加入文件夹 ') + safe_display_text(os.path.basename(path)) + tr('：') + f'{len(files)}' + tr(' 个文件'))
         elif os.path.isfile(path):
             self.add_file(path)
 
@@ -611,8 +650,8 @@ class App:
             size_txt = '?'
         self.path_to_iid[path] = iid
         self.iid_to_path[iid] = path
-        self.tree.insert('', 'end', iid=iid, values=(os.path.basename(path), tr('分析中…'), tr('…'), size_txt), tags=('pending',))
-        self._set_status(tr('正在分析: ') + f'{os.path.basename(path)}')
+        self.tree.insert('', 'end', iid=iid, values=(safe_display_text(os.path.basename(path)), tr('分析中…'), tr('…'), size_txt), tags=('pending',))
+        self._set_status(tr('正在分析: ') + safe_display_text(os.path.basename(path)))
         self.tasks.put(path)
 
     def _worker_loop(self):
@@ -638,15 +677,19 @@ class App:
                     rep = payload
                     self.errors.pop(path, None)
                     self.reports[path] = rep
-                    self.tree.item(iid, values=(os.path.basename(path), rep.kind_label, VERDICT_LABEL[rep.verdict], human_size(rep.size)), tags=(rep.verdict,))
+                    self.tree.item(iid, values=(safe_display_text(os.path.basename(path)), rep.kind_label, VERDICT_LABEL[rep.verdict], human_size(rep.size)), tags=(rep.verdict,))
                     if not self.tree.selection():
                         self.tree.selection_set(iid)
                         self._on_select(None)
                 else:
                     self.reports.pop(path, None)
                     self.errors[path] = str(payload)
-                    self.tree.item(iid, values=(os.path.basename(path), tr('分析失败'), tr('错误'), human_size(os.path.getsize(path)) if os.path.exists(path) else '?'), tags=('danger',))
-                    self._set_status(tr('分析失败: ') + f'{os.path.basename(path)}')
+                    try:
+                        size_txt = human_size(os.path.getsize(path)) if os.path.exists(path) else '?'
+                    except Exception:
+                        size_txt = '?'
+                    self.tree.item(iid, values=(safe_display_text(os.path.basename(path)), tr('分析失败'), tr('错误'), size_txt), tags=('danger',))
+                    self._set_status(tr('分析失败: ') + safe_display_text(os.path.basename(path)))
                 changed = True
         except queue.Empty:
             pass
@@ -729,7 +772,7 @@ class App:
             messagebox.showerror(tr('比对失败'), str(e))
             return
         text = render_compare(res)
-        segs = [(tr('\n—— 与 {} 比对 ——\n').format(os.path.basename(other)), 'h2'), (text + '\n', 'ok' if res['same'] else 'danger')]
+        segs = [(tr('\n—— 与 {} 比对 ——\n').format(safe_display_text(os.path.basename(other))), 'h2'), (text + '\n', 'ok' if res['same'] else 'danger')]
         self._append_detail(segs)
         messagebox.showinfo(tr('比对结果'), text)
 
@@ -741,7 +784,8 @@ class App:
         if not out:
             return
         try:
-            if any(_same_target(out, p) for p in self.reports):
+            loaded = set(self.reports.keys()) | set(self.errors.keys()) | set(self.path_to_iid.keys())
+            if any(_same_target(out, p) for p in loaded):
                 messagebox.showerror(tr('导出失败'), tr('输出路径不能与输入文件相同，请换一个文件名'))
                 return
             if out.lower().endswith('.csv'):
@@ -751,11 +795,11 @@ class App:
         except Exception as e:
             messagebox.showerror(tr('导出失败'), str(e))
             return
-        messagebox.showinfo(tr('导出完成'), tr('已导出 ') + f'{len(self.reports)}' + tr(' 个文件的报告:\n') + f'{out}')
-        self._set_status(tr('报告已导出: ') + f'{os.path.basename(out)}')
+        messagebox.showinfo(tr('导出完成'), tr('已导出 ') + f'{len(self.reports)}' + tr(' 个文件的报告:\n') + safe_display_text(out))
+        self._set_status(tr('报告已导出: ') + safe_display_text(os.path.basename(out)))
 
     def _verify_manifest_file(self):
-        mf = filedialog.askopenfilename(title=tr('选择哈希清单（sha256sum / Get-FileHash 文本）'), filetypes=[(tr('哈希清单'), '*.txt *.sha256 *.md5 *.sha1'), (tr('所有文件'), '*.*')])
+        mf = filedialog.askopenfilename(title=tr('选择哈希清单（sha256sum / Get-FileHash 文本）'), filetypes=[(tr('哈希清单'), '*.txt *.sha256 *.md5 *.sha1 *.csv'), (tr('所有文件'), '*.*')])
         if not mf:
             return
         try:
@@ -764,7 +808,7 @@ class App:
             messagebox.showerror(tr('核对失败'), str(e))
             return
         s = res['summary']
-        segs = [(tr('\n—— 哈希清单核对: {} ——\n').format(os.path.basename(mf)), 'h2'), (tr('共 ') + f"{len(res['entries'])}" + tr(' 条：一致 ') + f"{s['ok']}" + tr('，不一致 ') + f"{s['mismatch']}" + tr('，缺失 ') + f"{s['missing']}" + tr('，格式错误 ') + f"{s['bad_format']}" + '\n', 'dim')]
+        segs = [(tr('\n—— 哈希清单核对: {} ——\n').format(safe_display_text(os.path.basename(mf))), 'h2'), (tr('共 ') + f"{len(res['entries'])}" + tr(' 条：一致 ') + f"{s['ok']}" + tr('，不一致 ') + f"{s['mismatch']}" + tr('，缺失 ') + f"{s['missing']}" + tr('，格式错误 ') + f"{s['bad_format']}" + '\n', 'dim')]
         for e in res['entries'][:300]:
             tag = 'ok' if e['status'] == 'ok' else 'danger' if e['status'] == 'mismatch' else 'warn'
             line = f"[{MANIFEST_LABEL.get(e['status'], e['status'])}] {e['name']}\n"

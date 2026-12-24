@@ -154,6 +154,8 @@ MAX_HEATMAP_PIXELS = 64_000_000
 
 def render_heatmap(path_or_data, out_path, kind=None, max_side=1024):
     Image, _, _ = _load_pillow()
+    if not isinstance(path_or_data, (bytes, bytearray)) and _same_output_target(out_path, path_or_data):
+        raise ValueError(tr('输出路径不能与输入文件相同，请换一个文件名'))
     if isinstance(path_or_data, (bytes, bytearray)):
         if len(path_or_data) > MAX_HEATMAP_BYTES:
             raise ValueError(tr('文件超过 400MB，无法生成热力图'))
@@ -340,13 +342,45 @@ def _amplified_png(diff, out_path, amplify=20):
     return out_path
 
 
-def render_forensic_maps(path_or_data, out_dir, kind=None, max_side=900):
+def _same_output_target(a, b):
+    try:
+        if os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b)):
+            return True
+        return os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _choose_map_path(out_dir, name, source_path=None, overwrite=False):
+    stem, ext = os.path.splitext(name)
+    n = 0
+    while True:
+        cand = os.path.join(out_dir, name if n == 0 else f'{stem}_{n}{ext}')
+        if source_path and _same_output_target(cand, source_path):
+            raise ValueError(tr('输出路径不能与输入文件相同，请换一个文件名'))
+        if os.path.lexists(cand):
+            if overwrite and os.path.isfile(cand) and not os.path.islink(cand):
+                return cand
+            n += 1
+            continue
+        return cand
+
+
+def forensic_map_paths(out_dir, source_path=None, overwrite=False):
+    ela_path = _choose_map_path(out_dir, 'ela.png', source_path, overwrite=overwrite)
+    ghost_path = _choose_map_path(out_dir, 'jpeg_ghost.png', source_path, overwrite=overwrite)
+    return ela_path, ghost_path
+
+
+def render_forensic_maps(path_or_data, out_dir, kind=None, max_side=900, overwrite=False):
     Image, _, _ = _load_pillow()
+    source_path = None
     if isinstance(path_or_data, (bytes, bytearray)):
         if len(path_or_data) > MAX_HEATMAP_BYTES:
             raise ValueError(tr('文件超过 400MB，无法生成线索图'))
         data = bytes(path_or_data)
     else:
+        source_path = os.path.abspath(path_or_data)
         with open(path_or_data, 'rb') as f:
             data = f.read(MAX_HEATMAP_BYTES + 1)
         if len(data) > MAX_HEATMAP_BYTES:
@@ -358,10 +392,9 @@ def render_forensic_maps(path_or_data, out_dir, kind=None, max_side=900):
     if kind is None:
         fmt = (im.format or '').upper()
         kind = 'jpeg' if fmt in ('JPEG', 'JPG') else fmt.lower()
+    ela_path, ghost_path = forensic_map_paths(out_dir, source_path, overwrite=overwrite)
     if not os.path.isdir(out_dir):
         os.makedirs(out_dir, exist_ok=True)
-    ela_path = os.path.join(out_dir, 'ela.png')
-    ghost_path = os.path.join(out_dir, 'jpeg_ghost.png')
     ela_stats = analyze_ela_stats(im, data, kind=kind, max_side=max_side)
     _amplified_png(ela_stats.pop('diff'), ela_path, amplify=ela_stats.get('amplify', 20))
     ghost_stats = analyze_ghost_stats(im, max_side=max_side)

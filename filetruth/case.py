@@ -4,12 +4,13 @@ import datetime
 import hashlib
 import json
 import os
+import struct
 import tempfile
 import zipfile
 from . import __version__
 from .batch import render_html
 from .engine import analyze_file, report_to_dict
-from .util import compute_hashes
+from .util import compute_hashes, safe_display_text
 
 CASE_FORMAT = 'ftcase'
 CASE_VERSION = 1
@@ -125,7 +126,7 @@ def create_case(file_path, case_path):
         'tool': 'FileTruth',
         'tool_version': __version__,
         'created': created,
-        'target': {'name': os.path.basename(file_path), 'size': rep.size, 'hashes': dict(rep.hashes)},
+        'target': {'name': safe_display_text(os.path.basename(file_path)), 'size': rep.size, 'hashes': dict(rep.hashes)},
         'verdict': rep.verdict,
         'verdict_text': rep.verdict_text,
         'facts': [{'label': k, 'value': v} for k, v in rep.facts],
@@ -137,6 +138,15 @@ def create_case(file_path, case_path):
     }
     manifest['content_sha256'] = _canonical_content(manifest)
     manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8')
+    if len(manifest_bytes) > MAX_MANIFEST_BYTES:
+        raise CaseError(tr('证据包内文件过大: ') + 'manifest.json')
+    if len(report_json) > MAX_MANIFEST_BYTES:
+        raise CaseError(tr('证据包内文件过大: ') + 'report.json')
+    if len(report_html) > MAX_MANIFEST_BYTES:
+        raise CaseError(tr('证据包内文件过大: ') + 'report.html')
+    for name in sorted(all_arts):
+        if len(all_arts[name][1]) > MAX_ARTIFACT_BYTES:
+            raise CaseError(tr('证据包内文件过大: ') + name)
     out_dir = os.path.dirname(out_abs)
     if out_dir and not os.path.isdir(out_dir):
         os.makedirs(out_dir, exist_ok=True)
@@ -188,6 +198,58 @@ def _safe_member(name):
     return all(p not in ('', '.', '..') for p in parts)
 
 
+def _zip_span_anomaly(path):
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return None
+    if size < 22:
+        return None
+    tail_len = min(size, 65557 + 128)
+    try:
+        with open(path, 'rb') as f:
+            f.seek(size - tail_len)
+            tail = f.read()
+    except OSError:
+        return None
+    base = size - tail_len
+    search = len(tail)
+    while True:
+        idx = tail.rfind(b'PK\x05\x06', 0, search)
+        if idx < 0:
+            break
+        if idx + 22 <= len(tail):
+            try:
+                n_disk, n_total, cd_size, cd_off, clen = struct.unpack_from('<HHIIH', tail, idx + 8)
+            except Exception:
+                n_disk = n_total = cd_size = cd_off = clen = 0
+            if idx + 22 + clen <= len(tail):
+                end = base + idx + 22 + clen
+                ok = False
+                if n_total == 0 and cd_size == 0:
+                    ok = True
+                elif cd_size > 0:
+                    cd_abs = base + idx - cd_size
+                    if cd_abs >= 0:
+                        try:
+                            with open(path, 'rb') as f:
+                                f.seek(cd_abs)
+                                ok = f.read(4) == b'PK\x01\x02'
+                        except OSError:
+                            ok = False
+                if ok:
+                    if end < size:
+                        return ('tail', size - end)
+                    if end > size:
+                        return ('truncated', end - size)
+                    if n_total != 0 or cd_size != 0:
+                        archive_start = base + idx - cd_size - cd_off
+                        if archive_start > 0:
+                            return ('prefix', archive_start)
+                    return None
+        search = idx
+
+
 def verify_case(case_path, original_path=None):
     if not os.path.isfile(case_path):
         raise CaseError(tr('证据包不存在: ') + str(case_path))
@@ -197,6 +259,15 @@ def verify_case(case_path, original_path=None):
         zf = zipfile.ZipFile(case_path)
     except Exception as e:
         raise CaseError(tr('无法打开证据包（不是有效的 .ftcase）: ') + f'{e}')
+    span = _zip_span_anomaly(case_path)
+    if span is not None:
+        kind, amount = span
+        if kind == 'tail':
+            errors.append(tr('证据包末尾存在额外数据: ') + f'{amount} ' + tr('字节'))
+        elif kind == 'prefix':
+            errors.append(tr('证据包开头存在额外数据: ') + f'{amount} ' + tr('字节'))
+        else:
+            errors.append(tr('证据包 ZIP 结构不完整: ') + f'{amount} ' + tr('字节'))
     with zf:
         names = zf.namelist()
         if len(names) != len(set(names)):
@@ -211,13 +282,13 @@ def verify_case(case_path, original_path=None):
             raise CaseError(tr('证据包清单损坏: ') + f'{e}')
         if not isinstance(manifest, dict) or manifest.get('format') != CASE_FORMAT:
             raise CaseError(tr('不是 FileTruth 证据包格式'))
-        try:
-            case_version = int(manifest.get('version') or 0)
-        except Exception:
-            case_version = 0
+        raw_version = manifest.get('version')
+        if isinstance(raw_version, bool) or not isinstance(raw_version, int):
             errors.append(tr('证据包版本字段无效'))
-        if case_version > CASE_VERSION:
+        elif raw_version > CASE_VERSION:
             errors.append(tr('证据包版本高于当前工具支持的版本'))
+        elif raw_version != CASE_VERSION:
+            errors.append(tr('证据包版本字段无效'))
         stored_content = manifest.get('content_sha256')
         try:
             calc_content = _canonical_content(manifest)
@@ -293,7 +364,7 @@ def verify_case(case_path, original_path=None):
             _target = manifest.get('target') if isinstance(manifest.get('target'), dict) else {}
             expected = _target.get('hashes') if isinstance(_target.get('hashes'), dict) else {}
             match = actual.get('sha256') == expected.get('sha256') and actual.get('sha1') == expected.get('sha1') and actual.get('md5') == expected.get('md5')
-            original_check = {'path': os.path.abspath(original_path), 'match': match, 'hashes': actual, 'expected': expected}
+            original_check = {'path': safe_display_text(os.path.abspath(original_path)), 'match': match, 'hashes': actual, 'expected': expected}
             if not match:
                 errors.append(tr('原始文件哈希与证据包记录不一致（文件已变化或不是同一份）'))
     return {
