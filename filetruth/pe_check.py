@@ -191,11 +191,12 @@ def analyze_pe(report, data, path):
         report.add('warn', tr('入口点不在任何节区内'), tr('入口点 RVA 0x') + f'{entry:X}' + tr('，疑似加壳或畸形文件'))
     cert_off, cert_size = dir_entry(4)
     max_raw_end = 0
+    data_partial = int(getattr(report, 'size', len(data)) or len(data)) > len(data)
     for s in sections:
         start = s['rptr']
         end = start + s['rsize']
         nm_trunc = s['name'] or tr('(无名)')
-        if s['rsize'] > 0 and end > len(data) and (start >= len(data) or end - len(data) > 8):
+        if not data_partial and s['rsize'] > 0 and end > len(data) and (start >= len(data) or end - len(data) > 8):
             avail = max(0, len(data) - start) if start < len(data) else 0
             report.add('warn', tr('PE 节区 ') + f'{nm_trunc}' + tr(' 数据被截断'),
                        tr('声明大小 ') + f"{s['rsize']:,}" + tr('，实际可用 ') + f'{avail:,}' + tr(' 字节，文件可能被截断或节区表被篡改'))

@@ -144,7 +144,12 @@ def _looks_id3_header(d):
     return True
 
 
-def _looks_html_lead(low):
+_HTML_DOC_TAGS = {'html', 'head', 'body'}
+_HTML_RISKY_TAGS = {'form', 'script', 'iframe'}
+_TEXT_DOC_EXTS = {'.md', '.markdown', '.rst', '.txt'}
+
+
+def _html_lead_info(low):
     lead = low.lstrip()
     while lead.startswith('<!--'):
         end = lead.find('-->')
@@ -152,9 +157,41 @@ def _looks_html_lead(low):
             break
         lead = lead[end + 3:].lstrip()
     if lead.startswith('<!doctype html'):
-        return True
+        return ('doctype', lead)
     mt = re.match(r'<([a-z][a-z0-9:-]*)(?=[\s/>])', lead)
-    return bool(mt and mt.group(1) in _HTML_LEAD_TAGS)
+    return (mt.group(1) if mt else '', lead)
+
+
+def _looks_html_lead(low):
+    tag, _ = _html_lead_info(low)
+    return tag == 'doctype' or tag in _HTML_LEAD_TAGS
+
+
+def _looks_html_strong(low, doc_ext=False):
+    tag, lead = _html_lead_info(low)
+    if tag == 'doctype' or tag in _HTML_DOC_TAGS:
+        return True
+    if not doc_ext and tag in _HTML_RISKY_TAGS:
+        return True
+    if not doc_ext and tag in _HTML_LEAD_TAGS and re.search(r'<(?:form|script|iframe)\b', low[:4096]):
+        return True
+    return False
+
+
+def _looks_hta_doc(low):
+    tag, _ = _html_lead_info(low)
+    if tag != 'doctype' and tag not in (_HTML_DOC_TAGS | {'hta:application', 'title', 'meta', 'script'}):
+        return False
+    return '<hta:application' in low[:16384]
+
+
+def _looks_url_lead(low):
+    for line in low.splitlines()[:8]:
+        s = line.strip()
+        if not s or s.startswith(';') or s.startswith('#'):
+            continue
+        return s == '[internetshortcut]'
+    return False
 
 
 def detect_kind(path, data):
@@ -207,22 +244,23 @@ def detect_kind(path, data):
         return 'pdf'
     if _is_text(d):
         low = _decode_text_low(d)
-        if '[internetshortcut]' in low:
+        if _looks_url_lead(low):
             return 'url'
         if 'windows registry editor version' in low[:120] or 'regedit4' in low[:120]:
             return 'reg'
-        if '<hta:application' in low:
+        if _looks_hta_doc(low):
             return 'hta'
         if ext == '.hta':
             return 'hta'
+        doc_ext = ext in _TEXT_DOC_EXTS
         if ext in SCRIPT_EXTS:
-            if _looks_html_lead(low):
+            if _looks_html_strong(low, doc_ext=False):
                 return 'html'
             return 'script'
-        if _looks_html_lead(low):
+        if _looks_html_strong(low, doc_ext=doc_ext):
             return 'html'
         if ext in ('.html', '.htm'):
-            if any(x in low for x in ('<html', '<!doctype html', '<script', '<body', '<form', '<iframe', '<div', '<meta', '<a ')):
+            if _looks_html_lead(low) or any(x in low for x in ('<html', '<!doctype html', '<script', '<body', '<form', '<iframe', '<div', '<meta', '<a ')):
                 return 'html'
         if ext in ('.iso', '.img'):
             return 'diskimage'
