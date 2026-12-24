@@ -253,5 +253,122 @@ def check_screenshot(report, data, im):
                 report.add('warn', tr('局部区域纹理/噪声特征明显异常'), tr('发现 ') + f'{len(regions)}' + tr(' 处较大异常块集群：') + _region_text(regions) + tr('。可能与拼接、局部缩放粘贴或涂抹有关，属于线索而非绝对鉴定；可点击“截图热力图”查看叠加图'))
             else:
                 report.add('info', tr('局部纹理扫描未见大块异常区域'), tr('这只能说明该线索不明显，不能证明图片未经修改'))
+        try:
+            ela_s = analyze_ela_stats(im, data, kind=kind, max_side=384)
+            ghost_s = analyze_ghost_stats(im, max_side=256)
+            report.fact(tr('ELA 重压缩误差'), tr('平均 ') + f"{ela_s['mean_error']}" + tr(' / 峰值 ') + f"{ela_s['max_error']}" + tr('（参考质量 Q≈') + f"{ela_s['quality']}" + ')')
+            edge = tr('（位于测试范围边界，结果不确定）') if ghost_s.get('boundary') else ''
+            report.fact(tr('JPEG Ghost 估计质量'), tr('Q≈') + f"{ghost_s['best_quality']}" + tr('（最小重压缩误差 ') + f"{ghost_s['min_error']}" + tr('）') + edge)
+            report.add('info', tr('ELA / JPEG Ghost 双压缩线索已计算'), tr('ELA 重新压缩后看误差分布，JPEG Ghost 比较不同质量重压缩误差来估计原始质量区间；二者仅为调查线索，不能单独证明图片经过二次保存，可能因缩放、截图或正常转码造成误判'))
+        except Exception as e:
+            report.add('info', tr('ELA / JPEG Ghost 线索计算未完成'), f'{type(e).__name__}: {e}')
     except Exception as e:
         report.add('info', tr('截图特征扫描未完成'), f'{type(e).__name__}: {e}')
+
+def _work_rgb(im, max_side):
+    Image, _, _ = _load_pillow()
+    rgb = im.convert('RGB')
+    ow, oh = rgb.size
+    scale = min(1.0, float(max_side) / float(max(ow, oh)))
+    if scale < 1.0:
+        rgb = rgb.resize((max(1, int(round(ow * scale))), max(1, int(round(oh * scale)))), Image.Resampling.LANCZOS)
+    return rgb
+
+
+def _mean_abs_diff(a, b):
+    Image, ImageChops, _ = _load_pillow()
+    diff = ImageChops.difference(a.convert('RGB'), b.convert('RGB')).convert('L')
+    hist = diff.histogram()
+    total = float(sum(hist)) or 1.0
+    mean = sum(i * c for i, c in enumerate(hist)) / total
+    lo, hi = diff.getextrema()
+    return mean, hi, diff
+
+
+def analyze_ela_stats(im, data=None, kind=None, max_side=384, quality=None, amplify=20):
+    Image, _, _ = _load_pillow()
+    is_jpeg = bool(kind == 'jpeg' or (kind is None and data is not None and data[:2] == b'\xff\xd8'))
+    q = int(quality) if quality else (_jpeg_quality(data) if is_jpeg and data else 90)
+    q = max(30, min(98, q))
+    rgb = _work_rgb(im, max_side)
+    buf = io.BytesIO()
+    rgb.save(buf, 'JPEG', quality=q)
+    buf.seek(0)
+    again = Image.open(buf).convert('RGB')
+    mean, peak, diff = _mean_abs_diff(rgb, again)
+    return {'quality': q, 'mean_error': round(mean, 3), 'max_error': int(peak), 'amplify': amplify, 'diff': diff}
+
+
+def analyze_ghost_stats(im, max_side=256, qualities=None, quality=None):
+    Image, _, _ = _load_pillow()
+    rgb = _work_rgb(im, max_side)
+    if qualities is None:
+        qualities = list(range(50, 100, 5))
+    scores = []
+    best = None
+    for q in qualities:
+        buf = io.BytesIO()
+        rgb.save(buf, 'JPEG', quality=q)
+        buf.seek(0)
+        again = Image.open(buf).convert('RGB')
+        mean, peak, diff = _mean_abs_diff(rgb, again)
+        item = {'quality': int(q), 'mean_error': round(mean, 3), 'max_error': int(peak)}
+        scores.append(item)
+        if best is None or mean < best[0]:
+            best = (mean, int(q), peak, diff)
+    if best is None:
+        return {'best_quality': quality or 90, 'min_error': 0.0, 'scores': [], 'boundary': True}
+    min_q = min(qualities)
+    max_q = max(qualities)
+    return {
+        'best_quality': best[1],
+        'min_error': round(best[0], 3),
+        'max_error': int(best[2]),
+        'scores': scores,
+        'boundary': best[1] in (min_q, max_q),
+        'diff': best[3],
+    }
+
+
+def _amplified_png(diff, out_path, amplify=20):
+    Image, _, _ = _load_pillow()
+    amp = diff.point(lambda p: min(255, int(p) * amplify))
+    out_dir = os.path.dirname(os.path.abspath(out_path))
+    if out_dir and not os.path.isdir(out_dir):
+        os.makedirs(out_dir, exist_ok=True)
+    amp.save(out_path, 'PNG')
+    return out_path
+
+
+def render_forensic_maps(path_or_data, out_dir, kind=None, max_side=900):
+    Image, _, _ = _load_pillow()
+    if isinstance(path_or_data, (bytes, bytearray)):
+        if len(path_or_data) > MAX_HEATMAP_BYTES:
+            raise ValueError(tr('文件超过 400MB，无法生成线索图'))
+        data = bytes(path_or_data)
+    else:
+        with open(path_or_data, 'rb') as f:
+            data = f.read(MAX_HEATMAP_BYTES + 1)
+        if len(data) > MAX_HEATMAP_BYTES:
+            raise ValueError(tr('文件超过 400MB，无法生成线索图'))
+    im = Image.open(io.BytesIO(data))
+    if im.width * im.height > MAX_HEATMAP_PIXELS:
+        raise ValueError(tr('图片像素过大，无法生成线索图'))
+    im.load()
+    if kind is None:
+        fmt = (im.format or '').upper()
+        kind = 'jpeg' if fmt in ('JPEG', 'JPG') else fmt.lower()
+    if not os.path.isdir(out_dir):
+        os.makedirs(out_dir, exist_ok=True)
+    ela_path = os.path.join(out_dir, 'ela.png')
+    ghost_path = os.path.join(out_dir, 'jpeg_ghost.png')
+    ela_stats = analyze_ela_stats(im, data, kind=kind, max_side=max_side)
+    _amplified_png(ela_stats.pop('diff'), ela_path, amplify=ela_stats.get('amplify', 20))
+    ghost_stats = analyze_ghost_stats(im, max_side=max_side)
+    _amplified_png(ghost_stats.pop('diff'), ghost_path, amplify=20)
+    return {
+        'ela': {'quality': ela_stats['quality'], 'mean_error': ela_stats['mean_error'], 'max_error': ela_stats['max_error'], 'path': os.path.abspath(ela_path)},
+        'jpeg_ghost': {'best_quality': ghost_stats['best_quality'], 'min_error': ghost_stats['min_error'], 'boundary': ghost_stats['boundary'], 'path': os.path.abspath(ghost_path)},
+        'ela_path': os.path.abspath(ela_path),
+        'ghost_path': os.path.abspath(ghost_path),
+    }

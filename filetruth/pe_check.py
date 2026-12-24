@@ -114,10 +114,17 @@ def analyze_pe(report, data, path):
     coff = e_lfanew + 4
     machine, nsec, tstamp, sym_ptr, nsym, opt_size, chars = struct.unpack_from('<HHIIIHH', data, coff)
     opt = coff + 20
+    if opt + 2 > len(data):
+        report.add('danger', tr('PE 头缺失或损坏'), tr('可选头缺失，文件可能被截断或损坏'))
+        return
     magic = struct.unpack_from('<H', data, opt)[0]
     is64 = magic == 523
     if magic not in (267, 523):
         report.add('danger', tr('PE 可选头魔数异常'), f'0x{magic:X}')
+        return
+    min_opt = 112 if is64 else 96
+    if opt_size < min_opt or opt + min_opt > len(data):
+        report.add('danger', tr('PE 头缺失或损坏'), tr('可选头被截断：声明 ') + f'{opt_size}' + tr(' 字节，实际可用 ') + f'{len(data) - opt}' + tr(' 字节'))
         return
     entry = struct.unpack_from('<I', data, opt + 16)[0]
     image_base = struct.unpack_from('<Q' if is64 else '<I', data, opt + (24 if is64 else 28))[0]
@@ -183,6 +190,7 @@ def analyze_pe(report, data, path):
             break
     if sections and (not in_section):
         report.add('warn', tr('入口点不在任何节区内'), tr('入口点 RVA 0x') + f'{entry:X}' + tr('，疑似加壳或畸形文件'))
+    cert_off, cert_size = dir_entry(4)
     max_raw_end = 0
     for s in sections:
         start = s['rptr']
@@ -213,14 +221,23 @@ def analyze_pe(report, data, path):
             max_raw_end = max(max_raw_end, end)
         else:
             max_raw_end = max(max_raw_end, s['rptr'] + s['rsize'])
-    if max_raw_end and max_raw_end < len(data):
-        overlay = data[max_raw_end:]
-        head = overlay[:4]
-        if head[:2] == b'MZ' or head[:4] == b'PK\x03\x04':
-            report.add('warn', tr('文件末尾附加了 ') + f'{len(overlay):,}' + tr(' 字节的独立数据（疑似安装包封装或捆绑文件）'), tr('附加内容本身是一个可执行程序 / 压缩包，常见于 NSIS 安装包，也可能是捆绑'))
-        else:
-            report.add('info', tr('文件末尾有 ') + f'{len(overlay):,}' + tr(' 字节附加数据'), tr('安装包或自解压程序常见，但也可用于藏数据'))
-        report.fact(tr('附加数据大小'), f'{len(overlay):,}' + tr(' 字节'))
+    cert_end = None
+    if cert_off and cert_size and cert_off + cert_size <= len(data):
+        cert_end = cert_off + cert_size
+    overlay_limit = cert_off if (cert_end is not None and max_raw_end <= cert_off) else len(data)
+    if max_raw_end and max_raw_end < overlay_limit:
+        overlay = data[max_raw_end:overlay_limit]
+        if overlay.strip(b'\x00'):
+            head = overlay[:4]
+            if head[:2] == b'MZ' or head[:4] == b'PK\x03\x04':
+                report.add('warn', tr('文件末尾附加了 ') + f'{len(overlay):,}' + tr(' 字节的独立数据（疑似安装包封装或捆绑文件）'), tr('附加内容本身是一个可执行程序 / 压缩包，常见于 NSIS 安装包，也可能是捆绑'))
+            else:
+                report.add('info', tr('文件末尾有 ') + f'{len(overlay):,}' + tr(' 字节附加数据'), tr('安装包或自解压程序常见，但也可用于藏数据'))
+            report.fact(tr('附加数据大小'), f'{len(overlay):,}' + tr(' 字节'))
+    if cert_end is not None and cert_end < len(data):
+        after_cert = data[cert_end:]
+        if after_cert.strip(b'\x00'):
+            report.add('info', tr('文件末尾有 ') + f'{len(after_cert):,}' + tr(' 字节附加数据'), tr('位于数字证书表之后，可能是在签名后追加的数据'))
     imp_rva, imp_size = dir_entry(1)
     dlls = []
     if imp_rva:
@@ -248,7 +265,6 @@ def analyze_pe(report, data, path):
     if com_rva:
         report.add('info', tr('这是一个 .NET 程序集'), tr('.NET 程序可用 ILSpy / dnSpy 等工具反编译查看逻辑'))
         report.fact(tr('程序类型'), tr('.NET 程序集'))
-    cert_off, cert_size = dir_entry(4)
     if cert_off and cert_size and (cert_off + cert_size <= len(data)):
         report.fact(tr('数字证书表'), tr('偏移 0x') + f'{cert_off:X}' + tr('，大小 ') + f'{cert_size:,}' + tr(' 字节'))
     if checksum_stored == 0:

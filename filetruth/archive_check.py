@@ -7,7 +7,7 @@ import zipfile
 from xml.etree import ElementTree as ET
 from .model import Report
 from .util import human_size
-EXEC_EXTS = ('.exe', '.dll', '.scr', '.com', '.pif', '.bat', '.cmd', '.vbs', '.vbe', '.jse', '.ps1', '.hta', '.msi', '.lnk', '.cpl', '.reg')
+EXEC_EXTS = ('.exe', '.dll', '.scr', '.com', '.pif', '.bat', '.cmd', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.ps1', '.hta', '.msi', '.lnk', '.url', '.cpl', '.reg')
 ZIP_CRC_TEST_LIMIT = 256 * 1024 * 1024
 ZIP_MEMBER_READ_LIMIT = 4 * 1024 * 1024
 
@@ -110,15 +110,99 @@ def _office_meta(report, zf, names):
     if skipped_large:
         report.add('info', tr('压缩包内部分条目过大，已跳过读取'))
 
-def analyze_zip(report, path, data, kind):
-    try:
-        if path and os.path.isfile(path):
-            zf = zipfile.ZipFile(path)
+class _SliceReader(io.RawIOBase):
+    def __init__(self, data, end):
+        self._data = memoryview(data)[:end]
+        self._pos = 0
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def read(self, n=-1):
+        if self._pos >= len(self._data):
+            return b''
+        if n is None or n < 0:
+            n = len(self._data) - self._pos
+        chunk = self._data[self._pos:self._pos + n].tobytes()
+        self._pos += len(chunk)
+        return chunk
+
+    def seek(self, off, whence=0):
+        if whence == 0:
+            pos = off
+        elif whence == 1:
+            pos = self._pos + off
+        elif whence == 2:
+            pos = len(self._data) + off
         else:
-            zf = zipfile.ZipFile(io.BytesIO(data))
-    except Exception as e:
-        report.add('danger', tr('ZIP 结构损坏，无法正常打开'), f'{type(e).__name__}: {e}')
-        return
+            raise ValueError('invalid whence')
+        if pos < 0:
+            raise ValueError('negative seek position')
+        self._pos = pos
+        return self._pos
+
+    def tell(self):
+        return self._pos
+
+
+def _zip_eocd_valid(data, pos):
+    if pos < 0 or pos + 22 > len(data) or data[pos:pos + 4] != b'PK\x05\x06':
+        return False
+    try:
+        disk, cd_disk, n_disk, n_total, cd_size, cd_off, clen = struct.unpack('<HHHHIIH', data[pos + 4:pos + 22])
+    except Exception:
+        return False
+    if pos + 22 + clen > len(data):
+        return False
+    if n_total == 0xFFFF or cd_size == 0xFFFFFFFF or cd_off == 0xFFFFFFFF:
+        loc = pos - 20
+        return loc >= 0 and data[loc:loc + 4] == b'PK\x06\x07'
+    if n_total == 0 and cd_size == 0:
+        return True
+    if cd_size <= pos and data[pos - cd_size:pos - cd_size + 4] == b'PK\x01\x02':
+        return True
+    if cd_off < pos and cd_off + cd_size <= pos and data[cd_off:cd_off + 4] == b'PK\x01\x02':
+        return True
+    return False
+
+
+def _find_zip_eocd_end(data):
+    pos = 0
+    found = 0
+    while True:
+        pos = data.find(b'PK\x05\x06', pos)
+        if pos == -1:
+            return None
+        found += 1
+        if found > 100000:
+            return None
+        if _zip_eocd_valid(data, pos):
+            clen = struct.unpack('<H', data[pos + 20:pos + 22])[0]
+            return pos + 22 + clen
+        pos += 4
+
+
+def analyze_zip(report, path, data, kind):
+    eocd_end = _find_zip_eocd_end(data) if data else None
+    zf = None
+    if eocd_end is not None:
+        try:
+            zf = zipfile.ZipFile(_SliceReader(data, eocd_end))
+        except Exception:
+            zf = None
+            eocd_end = None
+    if zf is None:
+        try:
+            if path and os.path.isfile(path):
+                zf = zipfile.ZipFile(path)
+            else:
+                zf = zipfile.ZipFile(io.BytesIO(data))
+        except Exception as e:
+            report.add('danger', tr('ZIP 结构损坏，无法正常打开'), f'{type(e).__name__}: {e}')
+            return
     with zf:
         infos = zf.infolist()
         names = [i.filename for i in infos]
@@ -158,13 +242,9 @@ def analyze_zip(report, path, data, kind):
                     if raw is not None:
                         txt = raw.decode('utf-8', 'replace')[:300]
                         report.fact('JAR Manifest', txt.replace('\r', '').replace('\n', ' | ')[:200])
-    pos = data.rfind(b'PK\x05\x06')
-    if pos != -1 and pos + 22 <= len(data):
-        clen = struct.unpack('<H', data[pos + 20:pos + 22])[0]
-        end = pos + 22 + clen
-        if end < len(data):
-            tail = data[end:]
-            report.add('warn', tr('压缩包末尾附加了 ') + f'{len(tail)}' + tr(' 字节额外数据'), tr('正常 ZIP 不应在结束记录后还有数据，可能被拼接了其他文件'))
+    if eocd_end is not None and eocd_end < len(data):
+        tail = data[eocd_end:]
+        report.add('warn', tr('压缩包末尾附加了 ') + f'{len(tail)}' + tr(' 字节额外数据'), tr('正常 ZIP 不应在结束记录后还有数据，可能被拼接了其他文件'))
 
 def analyze_ole(report, data, path):
     report.add('info', tr('旧版 OLE 复合文档（.doc / .xls / .ppt / .msi 之一）'))

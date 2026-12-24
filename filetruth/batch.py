@@ -3,13 +3,14 @@ from .i18n import get_language, tr
 import csv
 import hashlib
 import html
+import io
 import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from .engine import analyze_file
 from .model import Report
-from .util import human_size
+from .util import compute_hashes, human_size
 SKIP_DIRS = {'__pycache__', '.git', '.venv', '.venv310', 'node_modules', '.idea', '.pytest_cache'}
 VERDICT_RANK = {'clean': 0, 'warn': 1, 'danger': 2}
 VERDICT_LABEL = {'clean': tr('未见异常'), 'warn': tr('可疑'), 'danger': tr('高风险')}
@@ -81,19 +82,159 @@ def _read_manifest_text(path):
         text = raw.decode('utf-8', errors='replace')
     return text.lstrip('\ufeff')
 
+def _load_csv_manifest(text):
+    entries = []
+    try:
+        reader = csv.DictReader(io.StringIO(text))
+        fields = [f.strip().lower() for f in (reader.fieldnames or [])]
+        if 'path' not in fields or not any(f in fields for f in ('sha256', 'sha1', 'md5')):
+            return None
+        for row in reader:
+            norm = {}
+            for k, v in row.items():
+                kk = (k or '').strip().lower()
+                norm[kk] = (v or '') if kk == 'path' else (v or '').strip()
+            name = norm.get('path', '')
+            if len(name) >= 3 and name[0] == "'" and name[1] == "'" and name[2] in ('=', '+', '-', '@', '\t', '\r'):
+                name = name[1:]
+            elif len(name) >= 2 and name[0] == "'" and name[1] in ('=', '+', '-', '@', '\t', '\r'):
+                name = name[1:]
+            digest = norm.get('sha256') or norm.get('md5') or norm.get('sha1') or ''
+            if not name or not digest:
+                continue
+            algo = {32: 'md5', 40: 'sha1', 64: 'sha256'}.get(len(digest))
+            if algo == 'md5':
+                digest = digest
+            elif algo == 'sha1' and norm.get('sha1'):
+                digest = norm.get('sha1')
+            elif algo == 'sha256' and norm.get('sha256'):
+                digest = norm.get('sha256')
+            entries.append((digest.lower(), name))
+        return entries
+    except Exception:
+        return None
+
+
+def make_manifest(source, out_path, fmt='sha256sum', progress=None):
+    source = os.path.abspath(source)
+    out_path = os.path.abspath(out_path)
+    if not os.path.exists(source):
+        raise ValueError(tr('路径不存在: ') + source)
+    if fmt not in ('sha256sum', 'csv'):
+        raise ValueError(tr('不支持的清单格式: ') + str(fmt))
+    if os.path.isfile(source):
+        base = os.path.dirname(source)
+        files = [source]
+    elif os.path.isdir(source):
+        base = source
+        files = collect_files([source], recursive=True)
+    else:
+        raise ValueError(tr('路径不存在: ') + source)
+    try:
+        out_real = os.path.realpath(out_path)
+    except Exception:
+        out_real = out_path
+    kept = []
+    for fp in files:
+        try:
+            same = os.path.normcase(os.path.realpath(fp)) == os.path.normcase(out_real)
+        except Exception:
+            same = False
+        if os.path.isfile(source) and same:
+            raise ValueError(tr('输出路径不能与输入文件相同，请换一个文件名'))
+        if same:
+            continue
+        rel = os.path.relpath(fp, base).replace(os.sep, '/')
+        if '\n' in rel or '\r' in rel:
+            raise ValueError(tr('文件名包含换行符，无法写入清单'))
+        kept.append((fp, rel))
+    if not kept:
+        raise ValueError(tr('没有可写入清单的文件'))
+    rows = []
+    total = len(kept)
+    for i, (fp, rel) in enumerate(kept, 1):
+        rep = analyze_file(fp)
+        rows.append((rel, rep))
+        if progress:
+            try:
+                progress(i, total, rel)
+            except Exception:
+                pass
+    out_dir = os.path.dirname(out_path)
+    if out_dir and not os.path.isdir(out_dir):
+        os.makedirs(out_dir, exist_ok=True)
+    if fmt == 'sha256sum':
+        with open(out_path, 'w', encoding='utf-8', newline='\n') as f:
+            for rel, rep in rows:
+                prefix = ''
+                out_rel = rel
+                if '\\' in rel:
+                    prefix = '\\'
+                    out_rel = rel.replace('\\', '\\\\')
+                f.write(f"{prefix}{rep.hashes.get('sha256', '')}  {out_rel}\n")
+    else:
+        with open(out_path, 'w', encoding='utf-8-sig', newline='') as f:
+            w = csv.writer(f)
+            w.writerow(['path', 'size', 'md5', 'sha1', 'sha256', 'kind', 'verdict'])
+            for rel, rep in rows:
+                w.writerow([_csv_safe_cell(rel), rep.size, rep.hashes.get('md5', ''), rep.hashes.get('sha1', ''), rep.hashes.get('sha256', ''), _csv_safe_cell(rep.kind), rep.verdict])
+    h = hashlib.sha256()
+    with open(out_path, 'rb') as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return {'path': out_path, 'format': fmt, 'count': len(rows), 'sha256': h.hexdigest()}
+
+
+def _unescape_gnu_name(name):
+    out = []
+    i = 0
+    while i < len(name):
+        c = name[i]
+        if c == '\\' and i + 1 < len(name):
+            nxt = name[i + 1]
+            if nxt == '\\':
+                out.append('\\')
+                i += 2
+                continue
+            if nxt == 'n':
+                out.append('\n')
+                i += 2
+                continue
+            if nxt == 'r':
+                out.append('\r')
+                i += 2
+                continue
+        out.append(c)
+        i += 1
+    return ''.join(out)
+
 def load_manifest(path):
     entries = []
     text = _read_manifest_text(path)
+    csv_entries = _load_csv_manifest(text)
+    if csv_entries is not None:
+        return csv_entries
     lines = text.splitlines()
     i = 0
     while i < len(lines):
-        s = lines[i].strip().lstrip('\ufeff').strip()
+        raw_line = lines[i].lstrip('\ufeff')
+        s = raw_line.strip()
         i += 1
         if not s or s.startswith('#'):
             continue
-        m = re.match('^\\\\?([0-9a-fA-F]{32,128})\\s+\\*?(.+)$', s)
+        m = re.match(r'^\\?([0-9a-fA-F]{32,128}) ([ *])(.+)$', raw_line)
         if m:
-            entries.append((m.group(1).lower(), m.group(2).strip()))
+            name = m.group(3)
+            if raw_line.startswith('\\'):
+                name = _unescape_gnu_name(name)
+            entries.append((m.group(1).lower(), name))
+            continue
+        m = re.match(r'^\\?([0-9a-fA-F]{32,128})\s+(.+)$', s)
+        if m:
+            entries.append((m.group(1).lower(), m.group(2)))
             continue
         m = re.match('^(?:SHA256|SHA1|MD5)\\s*\\((.+)\\)\\s*=\\s*([0-9a-fA-F]+)\\s*$', s, re.I)
         if m:
@@ -157,7 +298,7 @@ def _sorted_reports(reports):
 
 def _csv_safe_cell(value):
     s = '' if value is None else str(value)
-    if s[:1] in ('=', '+', '-', '@', '\t', '\r'):
+    if s[:1] in ('=', '+', '-', '@', '\t', '\r') or (len(s) >= 2 and s[0] == "'" and s[1] in ('=', '+', '-', '@', '\t', '\r')):
         return "'" + s
     return s
 
@@ -171,7 +312,7 @@ def export_csv(reports, out_path):
     return out_path
 CSS = '\n* { box-sizing: border-box; }\nbody { margin: 0; font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif; background: #f3f4f6; color: #111827; }\nheader { background: #ffffff; padding: 22px 28px 14px; border-bottom: 1px solid #e5e7eb; }\nh1 { margin: 0 0 4px; font-size: 22px; }\n.meta { color: #6b7280; font-size: 13px; margin: 0 0 12px; }\n.chips span { display: inline-block; border-radius: 999px; padding: 3px 12px; font-size: 13px; margin-right: 8px; font-weight: 600; }\n.chip-all { background: #e5e7eb; color: #374151; }\n.chip-clean { background: #dcfce7; color: #166534; }\n.chip-warn { background: #fef3c7; color: #92400e; }\n.chip-danger { background: #fee2e2; color: #991b1b; }\nmain { padding: 18px 28px 40px; }\ndetails.item { background: #ffffff; border: 1px solid #e5e7eb; border-left: 5px solid #9ca3af; border-radius: 8px; margin-bottom: 10px; }\ndetails.item.clean { border-left-color: #16a34a; }\ndetails.item.warn { border-left-color: #d97706; }\ndetails.item.danger { border-left-color: #dc2626; }\ndetails.item summary { cursor: pointer; padding: 12px 16px; font-size: 14px; list-style: none; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }\ndetails.item summary::-webkit-details-marker { display: none; }\n.badge { display: inline-block; border-radius: 6px; padding: 2px 8px; font-size: 12px; font-weight: 700; color: #fff; }\n.clean .badge { background: #16a34a; }\n.warn .badge { background: #d97706; }\n.danger .badge { background: #dc2626; }\n.fname { font-weight: 700; }\n.fkind { color: #4b5563; font-size: 12px; }\n.fsize { color: #6b7280; font-size: 12px; margin-left: auto; }\n.body { border-top: 1px solid #f3f4f6; padding: 10px 16px 14px; }\ntable.facts { border-collapse: collapse; width: 100%; margin-bottom: 8px; font-size: 13px; }\ntable.facts td { padding: 3px 8px 3px 0; vertical-align: top; }\ntable.facts td.k { color: #6b7280; white-space: nowrap; width: 1%; padding-right: 14px; }\n.finding { font-size: 13px; margin: 5px 0; }\n.finding .lv { font-weight: 700; margin-right: 6px; }\n.finding.ok .lv { color: #15803d; }\n.finding.info .lv { color: #1d4ed8; }\n.finding.warn .lv { color: #b45309; }\n.finding.danger .lv { color: #b91c1c; }\n.finding .detail { color: #4b5563; font-size: 12px; margin: 2px 0 0 2px; white-space: pre-wrap; }\n.sha { font-family: Consolas, monospace; font-size: 11px; color: #6b7280; word-break: break-all; margin-top: 6px; }\nfooter { color: #9ca3af; font-size: 12px; text-align: center; padding: 10px 0 30px; }\n'
 
-def export_html(reports, out_path):
+def render_html(reports):
     reps = _sorted_reports(reports)
     counts = {'clean': 0, 'warn': 0, 'danger': 0}
     for r in reps:
@@ -193,6 +334,22 @@ def export_html(reports, out_path):
             for k, val in r.facts:
                 parts.append(f'<tr><td class="k">{html.escape(str(k))}</td><td>{html.escape(str(val))}</td></tr>\n')
             parts.append('</table>\n')
+        tl = getattr(r, 'timeline', None) or {}
+        if tl.get('events'):
+            parts.append('<div class="timeline"><h4>' + html.escape(tr('文件时间线')) + '</h4>\n')
+            for ev in tl.get('events', []):
+                parts.append('<div class="tl-row">')
+                parts.append('<span class="tl-time">' + html.escape(str(ev.get('time') or '')) + '</span>')
+                parts.append('<span class="tl-label">' + html.escape(str(ev.get('label') or '')) + '</span>')
+                parts.append('<span class="tl-src">' + html.escape(str(ev.get('source') or '')) + '</span>')
+                parts.append('</div>\n')
+            for an in tl.get('anomalies', []):
+                lvl = 'info' if an.get('level') == 'info' else 'warn'
+                parts.append('<div class="tl-anomaly ' + lvl + '">' + html.escape(str(an.get('title') or '')))
+                if an.get('detail'):
+                    parts.append(' — ' + html.escape(str(an.get('detail') or '')))
+                parts.append('</div>\n')
+            parts.append('</div>\n')
         for f in r.findings:
             parts.append(f'<div class="finding {f.level}"><span class="lv">{LEVEL_LABEL.get(f.level, f.level)}</span>')
             parts.append(html.escape(f.title))
@@ -203,6 +360,11 @@ def export_html(reports, out_path):
             parts.append('<div class="sha">SHA256: ' + f"{html.escape(r.hashes['sha256'])}" + tr('<br>路径: ') + f'{html.escape(r.path)}' + '</div>\n')
         parts.append('</div>\n</details>\n')
     parts.append(tr('</main>\n<footer>由 FileTruth 本地生成 · 结论基于结构痕迹分析，仅作参考</footer>\n</body>\n</html>\n'))
+    return ''.join(parts)
+
+
+def export_html(reports, out_path):
+    content = render_html(reports)
     with open(out_path, 'w', encoding='utf-8') as f:
-        f.write(''.join(parts))
+        f.write(content)
     return out_path

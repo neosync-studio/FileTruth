@@ -4,7 +4,8 @@ import argparse
 import json
 import os
 import sys
-from .batch import collect_files, export_csv, export_html, verify_manifest
+from .batch import collect_files, export_csv, export_html, make_manifest, verify_manifest
+from .case import CaseError, create_case, verify_case
 from .engine import analyze_file, compare_files, compare_with_hash, report_to_dict
 from .report_text import render_compare, render_text
 from .history import diff_latest, list_scans, record_scan, render_diff, render_scans
@@ -27,6 +28,14 @@ def build_parser():
     p.add_argument('--tree-html', metavar='FILE', help=tr('--compare-tree 时把对比结果导出为 HTML'))
     p.add_argument('--history', choices=['record', 'list', 'diff'], help=tr('本地文件历史台账：record 记录快照 / list 列出快照 / diff 对比最新快照'))
     p.add_argument('--history-dir', metavar='DIR', help=tr('--history record 或 diff 使用的文件夹'))
+    p.add_argument('--make-manifest', metavar='DIR', help=tr('为文件夹或单个文件生成校验清单（配合 -o 指定输出文件）'))
+    p.add_argument('-o', '--output', metavar='FILE', help=tr('--make-manifest 或 --case-create 的输出文件'))
+    p.add_argument('--manifest-format', choices=['sha256sum', 'csv'], default='sha256sum', help=tr('校验清单输出格式：sha256sum（默认）或 csv'))
+    p.add_argument('--forensic-maps', metavar='DIR', help=tr('为单张图片生成热力图/ELA/JPEG Ghost 三张线索图到目录'))
+    p.add_argument('--video-frames', metavar='DIR', help=tr('用 ffmpeg 导出单段视频的帧缩略图到目录（无 ffmpeg 时退回容器分析）'))
+    p.add_argument('--case-create', metavar='FILE', help=tr('把单文件检测结果打包为 .ftcase 证据包（配合 -o 指定输出）'))
+    p.add_argument('--case-verify', metavar='CASE', help=tr('复验 .ftcase 证据包并检查报告是否被改动'))
+    p.add_argument('--original', metavar='FILE', help=tr('--case-verify 时与原文件核对哈希'))
     return p
 
 def _do_context_menu(action):
@@ -133,8 +142,84 @@ def _do_history(args):
         print(tr('历史台账操作失败: ') + f'{e}', file=sys.stderr)
         return 3
 
+
+def _do_make_manifest(args):
+    if not args.output:
+        print(tr('请用 -o 指定清单输出文件'), file=sys.stderr)
+        return 3
+    try:
+        info = make_manifest(args.make_manifest, args.output, args.manifest_format)
+    except Exception as e:
+        print(tr('生成校验清单失败: ') + f'{e}', file=sys.stderr)
+        return 3
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+    else:
+        print(tr('校验清单已生成: ') + info['path'])
+        print(tr('文件数量: ') + str(info['count']) + tr('；格式: ') + info['format'])
+        print('SHA256: ' + info['sha256'])
+    return 0
+
+
+def _do_case_create(args):
+    if not args.output:
+        print(tr('请用 -o 指定证据包输出文件'), file=sys.stderr)
+        return 3
+    try:
+        info = create_case(args.case_create, args.output)
+    except Exception as e:
+        print(tr('生成证据包失败: ') + f'{e}', file=sys.stderr)
+        return 3
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+    else:
+        print(tr('证据包已生成: ') + info['case'])
+        print(tr('整包 SHA256: ') + info['package_sha256'])
+        print(tr('内容摘要 SHA256: ') + info['content_sha256'])
+        print(tr('证据文件数量: ') + str(len(info['artifacts'])))
+        for n in info.get('evidence_notes') or []:
+            print(tr('提示: ') + str(n))
+    return 0
+
+
+def _do_case_verify(args):
+    try:
+        res = verify_case(args.case_verify, args.original)
+    except CaseError as e:
+        if args.json:
+            print(json.dumps({'valid': False, 'errors': [str(e)]}, ensure_ascii=False, indent=2))
+        else:
+            print(tr('证据包复验失败: ') + f'{e}', file=sys.stderr)
+        return 3
+    except Exception as e:
+        print(tr('证据包复验失败: ') + f'{e}', file=sys.stderr)
+        return 3
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        if res['valid']:
+            print(tr('证据包复验通过：清单、报告和证据文件均未被改动'))
+        else:
+            print(tr('证据包复验未通过：'))
+            for e in res['errors']:
+                print('  - ' + e)
+        print(tr('整包 SHA256: ') + res['package_sha256'])
+        print(tr('内容摘要 SHA256: ') + str(res['content_sha256']))
+        if res.get('target'):
+            print(tr('原始文件: ') + str(res['target'].get('name')) + tr('（') + str(res['target'].get('size')) + tr(' 字节）'))
+        if res.get('original_check'):
+            print(tr('原文件核对: ') + (tr('哈希一致') if res['original_check'].get('match') else tr('哈希不一致')))
+    return 0 if res['valid'] else 2
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    if args.make_manifest:
+        return _do_make_manifest(args)
+    if args.case_create:
+        return _do_case_create(args)
+    if args.case_verify:
+        return _do_case_verify(args)
     if args.context_menu:
         return _do_context_menu(args.context_menu)
     if args.verify:
@@ -150,6 +235,9 @@ def main(argv=None):
         print('      python -m filetruth <图片> --heatmap heatmap.png')
         print('      python -m filetruth --compare-tree DIR_A DIR_B --tree-html tree.html')
         print('      python -m filetruth --history record --history-dir DIR')
+        print('      python -m filetruth --make-manifest DIR -o SHA256SUMS.txt')
+        print('      python -m filetruth --case-create FILE -o evidence.ftcase')
+        print('      python -m filetruth --case-verify evidence.ftcase --original FILE')
         return 3
     targets = []
     code = 0
@@ -176,6 +264,16 @@ def main(argv=None):
     if args.heatmap and len(targets) != 1:
         print(tr('热力图仅支持单张图片，请只指定一个文件'), file=sys.stderr)
         code = 3
+    if args.forensic_maps and len(targets) != 1:
+        print(tr('线索图仅支持单张图片，请只指定一个文件'), file=sys.stderr)
+        code = 3
+    if args.video_frames and len(targets) != 1:
+        print(tr('视频帧导出仅支持单个视频文件'), file=sys.stderr)
+        code = 3
+    for d in (args.forensic_maps, args.video_frames):
+        if d and os.path.exists(d) and not os.path.isdir(d):
+            print(tr('输出目录路径被文件占用: ') + f'{d}', file=sys.stderr)
+            return 3
     for path in targets:
         try:
             rep = analyze_file(path)
@@ -211,6 +309,36 @@ def main(argv=None):
                     print(tr('热力图已保存: ') + f'{args.heatmap}', file=sys.stderr)
                 except Exception as e:
                     print(tr('生成热力图失败: ') + f'{e}', file=sys.stderr)
+                    code = 3
+        if args.forensic_maps and len(targets) == 1:
+            if rep.kind not in ('jpeg', 'png', 'webp', 'bmp'):
+                print(tr('线索图仅支持 JPEG/PNG/WebP/BMP 图片'), file=sys.stderr)
+                code = 3
+            else:
+                try:
+                    from .screenshot_check import render_forensic_maps
+                    maps = render_forensic_maps(path, args.forensic_maps, kind=rep.kind)
+                    extra['forensic_maps'] = maps
+                    print(tr('线索图已保存: ') + f'{args.forensic_maps}', file=sys.stderr)
+                except Exception as e:
+                    print(tr('生成线索图失败: ') + f'{e}', file=sys.stderr)
+                    code = 3
+        if args.video_frames and len(targets) == 1:
+            if rep.kind != 'mp4':
+                print(tr('视频帧缩略图仅支持 MP4/MOV 视频'), file=sys.stderr)
+                code = 3
+            else:
+                try:
+                    from .video_frames import export_video_thumbnails
+                    times = None
+                    vf = getattr(rep, 'video_frames', None) or {}
+                    if vf.get('decoded') and vf.get('scenes'):
+                        times = list(vf.get('scenes'))[:6]
+                    frames = export_video_thumbnails(path, args.video_frames, times=times, max_frames=6)
+                    extra['video_thumbnails'] = frames
+                    print(tr('视频帧缩略图已保存: ') + f'{args.video_frames}', file=sys.stderr)
+                except Exception as e:
+                    print(tr('导出视频帧失败: ') + f'{e}', file=sys.stderr)
                     code = 3
         if rep.verdict == 'danger':
             code = max(code, 2)

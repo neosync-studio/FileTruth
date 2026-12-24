@@ -7,7 +7,8 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from . import shellmenu
-from .batch import collect_files, export_csv, export_html, verify_manifest
+from .batch import collect_files, export_csv, export_html, make_manifest, verify_manifest
+from .case import CaseError, create_case, verify_case
 from .engine import analyze_file, compare_files, compare_with_hash
 from .report_text import render_compare, render_segments
 from .util import human_size
@@ -40,6 +41,7 @@ class App:
     def __init__(self, root):
         self.root = root
         self.reports = {}
+        self.errors = {}
         self.path_to_iid = {}
         self.iid_to_path = {}
         self.queue = queue.Queue()
@@ -88,6 +90,18 @@ class App:
         self.btn_tree.pack(side='left', padx=(6, 0))
         self.btn_history = tk.Button(bar2, text=tr('历史台账…'), command=self._open_history, font=('Microsoft YaHei UI', 9), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=11, pady=4, cursor='hand2')
         self.btn_history.pack(side='left', padx=(6, 0))
+        bar3 = tk.Frame(r, bg=BG)
+        bar3.pack(fill='x', padx=14, pady=(0, 6))
+        self.btn_manifest_gen = tk.Button(bar3, text=tr('生成校验清单…'), command=self._make_manifest_file, font=('Microsoft YaHei UI', 9), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=11, pady=4, cursor='hand2')
+        self.btn_manifest_gen.pack(side='left')
+        self.btn_timeline = tk.Button(bar3, text=tr('文件时间线…'), command=self._show_timeline, font=('Microsoft YaHei UI', 9), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=11, pady=4, cursor='hand2')
+        self.btn_timeline.pack(side='left', padx=(6, 0))
+        self.btn_case_make = tk.Button(bar3, text=tr('生成证据包…'), command=self._make_case_file, font=('Microsoft YaHei UI', 9), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=11, pady=4, cursor='hand2')
+        self.btn_case_make.pack(side='left', padx=(6, 0))
+        self.btn_case_verify = tk.Button(bar3, text=tr('验证据包…'), command=self._verify_case_file, font=('Microsoft YaHei UI', 9), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=11, pady=4, cursor='hand2')
+        self.btn_case_verify.pack(side='left', padx=(6, 0))
+        self.btn_vframes = tk.Button(bar3, text=tr('视频帧…'), command=self._export_video_frames, font=('Microsoft YaHei UI', 9), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=11, pady=4, cursor='hand2')
+        self.btn_vframes.pack(side='left', padx=(6, 0))
         body = tk.Frame(r, bg=BG)
         body.pack(fill='both', expand=True, padx=14, pady=(0, 10))
         left = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
@@ -225,48 +239,79 @@ class App:
             messagebox.showinfo(tr('提示'), tr('热力图仅支持 JPEG/PNG/WebP/BMP 图片'))
             return
         try:
-            import shutil
             import tempfile
-            from .screenshot_check import render_heatmap
+            from .screenshot_check import render_heatmap, render_forensic_maps
             outdir = os.path.join(tempfile.gettempdir(), 'filetruth_heatmap')
             os.makedirs(outdir, exist_ok=True)
-            out = os.path.join(outdir, os.path.splitext(os.path.basename(path))[0] + '_heatmap.png')
+            stem = os.path.splitext(os.path.basename(path))[0]
+            out = os.path.join(outdir, stem + '_heatmap.png')
             stats = render_heatmap(path, out, kind=rep.kind)
+            maps = None
+            try:
+                maps = render_forensic_maps(path, outdir, kind=rep.kind)
+            except Exception:
+                maps = None
         except Exception as e:
             messagebox.showerror(tr('生成热力图失败'), str(e))
             return
         win = tk.Toplevel(self.root)
-        win.title(tr('截图热力图 · ') + os.path.basename(path))
+        win.title(tr('图片取证线索 · ') + os.path.basename(path))
         win.configure(bg=BG)
-        tip = tr('暖色（黄/红）表示该区域局部纹理或重压缩误差更异常，蓝/黑为低差异。热力图只是线索，不是绝对鉴定。')
+        win.geometry('1220x700')
+        tip = tr('热力图暖色（黄/红）表示局部纹理或重压缩误差更异常。ELA 与 JPEG Ghost 仅为调查线索，可能导致误判，不能单独作为二次保存或篡改的绝对证据。')
         nreg = len(stats.get('regions') or [])
-        tk.Label(win, text=tip + tr('  异常区域数: ') + str(nreg), font=('Microsoft YaHei UI', 10), bg=BG, fg='#374151', anchor='w', justify='left', wraplength=860).pack(fill='x', padx=14, pady=(12, 6))
-        try:
-            photo = tk.PhotoImage(file=out)
-            max_w, max_h = 880, 600
-            factor = max(1, int(max(stats.get('width', 1) / float(max_w), stats.get('height', 1) / float(max_h)) + 0.999))
-            if factor > 1:
-                photo = photo.subsample(factor, factor)
-            lbl = tk.Label(win, image=photo, bg='#111827')
-            lbl.image = photo
-            lbl.pack(padx=14, pady=4)
-        except Exception as e:
-            tk.Label(win, text=tr('预览加载失败，但热力图文件已生成: ') + out + ' (' + str(e) + ')', font=('Microsoft YaHei UI', 9), bg=BG, fg='#b45309', wraplength=860, justify='left').pack(padx=14, pady=6)
+        tk.Label(win, text=tip + tr('  异常区域数: ') + str(nreg), font=('Microsoft YaHei UI', 10), bg=BG, fg='#374151', anchor='w', justify='left', wraplength=1180).pack(fill='x', padx=14, pady=(12, 6))
+        row = tk.Frame(win, bg=BG)
+        row.pack(fill='both', expand=True, padx=10, pady=4)
+        panels = [(tr('可疑区域热力图'), out, stats.get('width', 1), stats.get('height', 1))]
+        if maps:
+            panels.append((tr('ELA 错误水平分析'), maps['ela_path'], stats.get('width', 1), stats.get('height', 1)))
+            panels.append((tr('JPEG Ghost 双压缩估计'), maps['ghost_path'], stats.get('width', 1), stats.get('height', 1)))
+        photos = []
+        for title, png_path, w, h in panels:
+            col = tk.Frame(row, bg=BG)
+            col.pack(side='left', fill='both', expand=True, padx=4)
+            tk.Label(col, text=title, font=('Microsoft YaHei UI', 10, 'bold'), bg=BG, fg='#111827').pack(pady=(0, 4))
+            try:
+                photo = tk.PhotoImage(file=png_path)
+                max_w, max_h = 390, 520
+                factor = max(1, int(max(w / float(max_w), h / float(max_h)) + 0.999))
+                if factor > 1:
+                    photo = photo.subsample(factor, factor)
+                lbl = tk.Label(col, image=photo, bg='#111827')
+                lbl.image = photo
+                lbl.pack()
+                photos.append(photo)
+            except Exception as e:
+                tk.Label(col, text=tr('预览加载失败，但线索图文件已生成: ') + png_path + ' (' + str(e) + ')', font=('Microsoft YaHei UI', 9), bg=BG, fg='#b45309', wraplength=360, justify='left').pack(padx=4, pady=6)
+        win._photos = photos
+        if maps:
+            info_txt = tr('ELA 参考质量 Q≈') + str(maps['ela']['quality']) + tr('，平均误差 ') + str(maps['ela']['mean_error']) + tr('；JPEG Ghost 估计质量 Q≈') + str(maps['jpeg_ghost']['best_quality']) + tr('，最小误差 ') + str(maps['jpeg_ghost']['min_error'])
+            tk.Label(win, text=info_txt, font=('Microsoft YaHei UI', 9), bg=BG, fg='#6b7280', anchor='w').pack(fill='x', padx=14, pady=(2, 0))
         btns = tk.Frame(win, bg=BG)
         btns.pack(fill='x', padx=14, pady=10)
         def save_heat():
-            dst = filedialog.asksaveasfilename(title=tr('保存热力图'), defaultextension='.png', filetypes=[(tr('PNG 图片'), '*.png')], initialfile=os.path.splitext(os.path.basename(path))[0] + '_heatmap.png')
-            if not dst:
+            dst_dir = filedialog.askdirectory(title=tr('选择保存线索图的文件夹'))
+            if not dst_dir:
                 return
             try:
-                if _same_target(dst, path):
-                    messagebox.showerror(tr('保存失败'), tr('输出路径不能与输入文件相同，请换一个文件名'))
-                    return
-                shutil.copyfile(out, dst)
-                self._set_status(tr('热力图已保存: ') + os.path.basename(dst))
+                targets = [(out, stem + '_heatmap.png')]
+                if maps:
+                    targets.append((maps['ela_path'], stem + '_ela.png'))
+                    targets.append((maps['ghost_path'], stem + '_jpeg_ghost.png'))
+                for src, name in targets:
+                    dst = os.path.join(dst_dir, name)
+                    if _same_target(dst, path):
+                        messagebox.showerror(tr('保存失败'), tr('输出路径不能与输入文件相同，请换一个文件名'))
+                        return
+                for src, name in targets:
+                    dst = os.path.join(dst_dir, name)
+                    with open(src, 'rb') as fi, open(dst, 'wb') as fo:
+                        fo.write(fi.read())
+                self._set_status(tr('线索图已保存: ') + dst_dir)
             except Exception as e:
                 messagebox.showerror(tr('保存失败'), str(e))
-        tk.Button(btns, text=tr('保存为 PNG…'), command=save_heat, font=('Microsoft YaHei UI', 10), bg='#2563eb', fg='white', activebackground='#1d4ed8', activeforeground='white', relief='flat', padx=14, pady=5, cursor='hand2').pack(side='left')
+        tk.Button(btns, text=tr('保存线索图…'), command=save_heat, font=('Microsoft YaHei UI', 10), bg='#2563eb', fg='white', activebackground='#1d4ed8', activeforeground='white', relief='flat', padx=14, pady=5, cursor='hand2').pack(side='left')
         tk.Button(btns, text=tr('关闭'), command=win.destroy, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=14, pady=5, cursor='hand2').pack(side='right')
 
     def _compare_folders(self):
@@ -381,6 +426,136 @@ class App:
         tk.Button(bar, text=tr('关闭'), command=win.destroy, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', activebackground='#e5e7eb', relief='flat', padx=12, pady=5, cursor='hand2').pack(side='right')
         refresh()
 
+    def _make_manifest_file(self):
+        d = filedialog.askdirectory(title=tr('选择要生成校验清单的文件夹'))
+        if not d:
+            return
+        dst = filedialog.asksaveasfilename(title=tr('保存校验清单'), defaultextension='.txt', initialfile='SHA256SUMS.txt', filetypes=[(tr('SHA256SUMS 文本或 CSV'), '*.txt *.csv')])
+        if not dst:
+            return
+        fmt = 'csv' if dst.lower().endswith('.csv') else 'sha256sum'
+        try:
+            info = make_manifest(d, dst, fmt)
+            self._set_status(tr('校验清单已生成') + f" ({info['count']})")
+            messagebox.showinfo(tr('校验清单已生成'), tr('文件数量: ') + str(info['count']) + '\n' + tr('格式: ') + info['format'] + '\n' + tr('清单 SHA256: ') + info['sha256'] + '\n' + tr('路径: ') + info['path'])
+        except Exception as e:
+            messagebox.showerror(tr('生成校验清单失败'), str(e))
+
+    def _show_timeline(self):
+        path = self._current_path()
+        if not path:
+            messagebox.showinfo(tr('提示'), tr('请先在列表里选中一个文件'))
+            return
+        rep = self.reports.get(path)
+        if rep is None:
+            messagebox.showinfo(tr('提示'), tr('请等待分析完成后再查看时间线'))
+            return
+        tl = getattr(rep, 'timeline', None) or {}
+        events = tl.get('events') or []
+        if not events:
+            messagebox.showinfo(tr('提示'), tr('该文件没有可用的时间线事件'))
+            return
+        win = tk.Toplevel(self.root)
+        win.title(tr('文件时间线 · ') + os.path.basename(path))
+        win.configure(bg=BG)
+        win.geometry('940x620')
+        tk.Label(win, text=tr('文档身份卡：把文件系统时间与内容元数据时间放在同一条时间轴上，自动标出矛盾点。'), font=('Microsoft YaHei UI', 10), bg=BG, fg='#374151', anchor='w').pack(fill='x', padx=14, pady=(12, 4))
+        cv = tk.Canvas(win, bg=CARD, height=280, highlightbackground=BORDER, highlightthickness=1)
+        cv.pack(fill='x', padx=14, pady=6)
+        ts_vals = [e.get('ts') for e in events if isinstance(e.get('ts'), (int, float))]
+        tmin = min(ts_vals) if ts_vals else 0
+        tmax = max(ts_vals) if ts_vals else 1
+        span = max(1.0, tmax - tmin)
+        w = 900
+        y_mid = 140
+        cv.create_line(40, y_mid, w, y_mid, fill='#94a3b8', width=2)
+        for i, ev in enumerate(events[:24]):
+            ts = ev.get('ts')
+            if isinstance(ts, (int, float)):
+                x = 50 + int((ts - tmin) / span * (w - 100))
+            else:
+                x = 50 + int((i / float(max(1, len(events)))) * (w - 100))
+            up = (i % 2 == 0)
+            y = y_mid - 55 if up else y_mid + 55
+            cv.create_line(x, y_mid, x, y, fill='#64748b', width=1)
+            cv.create_oval(x - 5, y_mid - 5, x + 5, y_mid + 5, fill='#2563eb', outline='white')
+            txt = (str(ev.get('time') or '') + '\n' + str(ev.get('label') or ''))[:70]
+            cv.create_text(x, y, text=txt, width=150, font=('Microsoft YaHei UI', 8), fill='#1f2937', anchor='s' if up else 'n')
+        box = tk.Text(win, wrap='word', font=('Microsoft YaHei UI', 9), bg=CARD, fg='#111827', relief='flat', padx=10, pady=8)
+        sb = ttk.Scrollbar(win, orient='vertical', command=box.yview)
+        box.configure(yscrollcommand=sb.set)
+        lines = []
+        anomalies = tl.get('anomalies') or []
+        lines.append(tr('矛盾点 / 提示:') + ('  ' + str(len(anomalies)) if anomalies else '  ' + tr('未发现明显矛盾')))
+        for an in anomalies:
+            lines.append('  [' + str(an.get('level', 'info')) + '] ' + str(an.get('title', '')) + (' — ' + str(an.get('detail', '')) if an.get('detail') else ''))
+        lines.append('')
+        lines.append(tr('全部时间事件:'))
+        for ev in events:
+            lines.append('  ' + str(ev.get('time') or '') + '  ' + str(ev.get('label') or '') + '  [' + str(ev.get('source') or '') + ']')
+        box.insert('1.0', '\n'.join(lines))
+        box.configure(state='disabled')
+        box.pack(side='left', fill='both', expand=True, padx=(14, 0), pady=(4, 12))
+        sb.pack(side='right', fill='y', pady=(4, 12), padx=(0, 14))
+        tk.Button(win, text=tr('关闭'), command=win.destroy, font=('Microsoft YaHei UI', 10), bg=CARD, fg='#111827', relief='flat', padx=14, pady=5, cursor='hand2').place(relx=0.93, rely=0.94)
+
+    def _make_case_file(self):
+        path = self._current_path()
+        if not path:
+            messagebox.showinfo(tr('提示'), tr('请先在列表里选中一个文件'))
+            return
+        dst = filedialog.asksaveasfilename(title=tr('保存证据包'), defaultextension='.ftcase', initialfile=os.path.splitext(os.path.basename(path))[0] + '.ftcase', filetypes=[(tr('FileTruth 证据包'), '*.ftcase')])
+        if not dst:
+            return
+        if _same_target(dst, path):
+            messagebox.showerror(tr('保存失败'), tr('输出路径不能与输入文件相同，请换一个文件名'))
+            return
+        try:
+            info = create_case(path, dst)
+            self._set_status(tr('证据包已生成: ') + os.path.basename(dst))
+            messagebox.showinfo(tr('证据包已生成'), tr('证据包: ') + info['case'] + '\n' + tr('整包 SHA256: ') + info['package_sha256'] + '\n' + tr('证据文件数: ') + str(len(info['artifacts'])))
+        except Exception as e:
+            messagebox.showerror(tr('生成证据包失败'), str(e))
+
+    def _verify_case_file(self):
+        src = filedialog.askopenfilename(title=tr('选择要复验的 .ftcase 证据包'), filetypes=[(tr('FileTruth 证据包'), '*.ftcase')])
+        if not src:
+            return
+        try:
+            res = verify_case(src)
+        except Exception as e:
+            messagebox.showerror(tr('证据包复验失败'), str(e))
+            return
+        if res['valid']:
+            messagebox.showinfo(tr('证据包复验通过'), tr('清单、报告和证据文件均未被改动。') + '\n' + tr('整包 SHA256: ') + res['package_sha256'] + '\n' + tr('内容摘要 SHA256: ') + str(res['content_sha256']))
+        else:
+            messagebox.showwarning(tr('证据包复验未通过'), tr('发现以下问题:') + '\n- ' + '\n- '.join(res['errors'][:10]))
+
+    def _export_video_frames(self):
+        path = self._current_path()
+        if not path:
+            messagebox.showinfo(tr('提示'), tr('请先在列表里选中一个视频文件'))
+            return
+        rep = self.reports.get(path)
+        if rep is None:
+            messagebox.showinfo(tr('提示'), tr('请等待分析完成后再导出视频帧'))
+            return
+        if rep.kind != 'mp4':
+            messagebox.showinfo(tr('提示'), tr('视频帧缩略图仅支持 MP4/MOV 视频'))
+            return
+        d = filedialog.askdirectory(title=tr('选择保存视频帧缩略图的文件夹'))
+        if not d:
+            return
+        try:
+            from .video_frames import export_video_thumbnails
+            vf = getattr(rep, 'video_frames', None) or {}
+            times = list(vf.get('scenes') or [])[:6] if vf.get('decoded') and vf.get('scenes') else None
+            frames = export_video_thumbnails(path, d, times=times, max_frames=6)
+            self._set_status(tr('视频帧缩略图已保存: ') + d)
+            messagebox.showinfo(tr('视频帧缩略图已保存'), tr('已导出 ') + str(len(frames)) + tr(' 张缩略图到 ') + d)
+        except Exception as e:
+            messagebox.showerror(tr('导出视频帧失败'), str(e))
+
     def _set_status(self, text):
         self.status.configure(text=text)
 
@@ -461,12 +636,15 @@ class App:
                     continue
                 if kind == 'done':
                     rep = payload
+                    self.errors.pop(path, None)
                     self.reports[path] = rep
                     self.tree.item(iid, values=(os.path.basename(path), rep.kind_label, VERDICT_LABEL[rep.verdict], human_size(rep.size)), tags=(rep.verdict,))
                     if not self.tree.selection():
                         self.tree.selection_set(iid)
                         self._on_select(None)
                 else:
+                    self.reports.pop(path, None)
+                    self.errors[path] = str(payload)
                     self.tree.item(iid, values=(os.path.basename(path), tr('分析失败'), tr('错误'), human_size(os.path.getsize(path)) if os.path.exists(path) else '?'), tags=('danger',))
                     self._set_status(tr('分析失败: ') + f'{os.path.basename(path)}')
                 changed = True
@@ -488,7 +666,11 @@ class App:
             return
         rep = self.reports.get(path)
         if rep is None:
-            self._write_detail([(tr('正在分析，请稍候…\n'), 'dim')])
+            err = self.errors.get(path)
+            if err:
+                self._write_detail([(tr('分析失败') + '\n', 'danger'), (err + '\n', 'dim')])
+            else:
+                self._write_detail([(tr('正在分析，请稍候…\n'), 'dim')])
             return
         self._write_detail(render_segments(rep))
 
@@ -610,6 +792,7 @@ class App:
         for iid in self.tree.get_children():
             self.tree.delete(iid)
         self.reports.clear()
+        self.errors.clear()
         self.path_to_iid.clear()
         self.iid_to_path.clear()
         self.counter = 0

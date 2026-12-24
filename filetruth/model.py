@@ -20,6 +20,8 @@ class Report:
     findings: list = field(default_factory=list)
     facts: list = field(default_factory=list)
     hashes: dict = field(default_factory=dict)
+    timeline: dict = field(default_factory=dict)
+    video_frames: dict = field(default_factory=dict)
 
     def add(self, level, title, detail=''):
         self.findings.append(Finding(level, title, detail))

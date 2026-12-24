@@ -28,6 +28,11 @@ def render_segments(rep, include_hashes=True):
         if f.detail:
             for line in f.detail.splitlines():
                 add('        ' + line, 'dim')
+    if getattr(rep, 'timeline', None) and rep.timeline.get('events'):
+        add('')
+        add(tr('—— 文件时间线 ——'), 'h2')
+        for ev in rep.timeline.get('events', []):
+            add('  ' + str(ev.get('time') or '') + '  ' + str(ev.get('label') or '') + ' [' + str(ev.get('source') or '') + ']')
     if include_hashes and rep.hashes:
         add('')
         add(tr('—— 文件哈希 ——'), 'h2')

@@ -282,6 +282,8 @@ def _png_check(report, data):
     text_bytes = 0
     chunks = 0
     stopped_early = False
+    seen_iend = False
+    truncated = False
     mv = memoryview(data)
     while i + 8 <= len(data):
         if chunks >= MAX_PNG_CHUNKS:
@@ -293,6 +295,7 @@ def _png_check(report, data):
         typ = data[i + 4:i + 8]
         if i + 12 + ln > len(data):
             report.add('danger', tr('PNG 数据块被截断'), f"{typ.decode('latin-1', 'replace')}" + tr(' 块声明长度 ') + f'{ln}' + tr(' 超出文件范围，文件可能损坏或被剪裁'))
+            truncated = True
             break
         payload = mv[i + 8:i + 8 + ln]
         crc = struct.unpack('>I', data[i + 8 + ln:i + 12 + ln])[0]
@@ -338,10 +341,11 @@ def _png_check(report, data):
                         texts.append((key.decode('latin-1', 'replace'), val))
         i += 12 + ln
         if typ == b'IEND':
+            seen_iend = True
             break
     if crc_bad:
         report.add('warn', tr('PNG 有 ') + f'{crc_bad}' + tr(' 个数据块 CRC 校验失败'), tr('数据块内容与自带的校验值对不上，说明文件被改动过或者损坏'))
-    elif i > 8 and not stopped_early:
+    elif i > 8 and not stopped_early and seen_iend:
         report.add('ok', tr('PNG 全部数据块 CRC 校验通过'))
     if stopped_early:
         pos = data.find(b'\x00\x00\x00\x00IEND\xae\x42\x60\x82', i)
@@ -351,9 +355,13 @@ def _png_check(report, data):
                 report.add('warn', tr('PNG 末尾附加了 ') + f'{len(tail)}' + tr(' 字节额外数据'), _describe_tail(tail))
         else:
             report.add('warn', tr('PNG 解析到上限后未找到结束块 IEND'), tr('无法确认文件是否完整或末尾是否附加数据'))
-    elif i and i < len(data):
-        tail = data[i:]
-        report.add('warn', tr('PNG 末尾附加了 ') + f'{len(tail)}' + tr(' 字节额外数据'), _describe_tail(tail))
+    elif not truncated:
+        if seen_iend:
+            if i < len(data):
+                tail = data[i:]
+                report.add('warn', tr('PNG 末尾附加了 ') + f'{len(tail)}' + tr(' 字节额外数据'), _describe_tail(tail))
+        else:
+            report.add('warn', tr('PNG 缺少结束块 IEND'), tr('文件在 IEND 结束块之前就结束了，可能被截断或损坏'))
     for key, val in texts:
         k = key.lower()
         v = (val or '').strip()
@@ -387,6 +395,52 @@ def _describe_tail(tail):
     except Exception:
         pass
     return tr('内容不是图片数据的一部分，可能藏有额外文件或信息')
+
+def _jpeg_eoi_end(data):
+    n = len(data)
+    i = 2
+    while i < n:
+        if data[i] != 255:
+            i += 1
+            continue
+        while i < n and data[i] == 255:
+            i += 1
+        if i >= n:
+            return -1
+        marker = data[i]
+        i += 1
+        if marker == 217:
+            return i
+        if marker == 0 or marker == 1 or 208 <= marker <= 216:
+            continue
+        if i + 2 > n:
+            return -1
+        ln = int.from_bytes(data[i:i + 2], 'big')
+        if ln < 2 or i + ln > n:
+            return -1
+        if marker == 218:
+            i += ln
+            while i < n:
+                j = data.find(b'\xff', i)
+                if j == -1:
+                    return -1
+                k = j + 1
+                while k < n and data[k] == 255:
+                    k += 1
+                if k >= n:
+                    return -1
+                nxt = data[k]
+                if nxt == 0 or 208 <= nxt <= 215:
+                    i = k + 1
+                    continue
+                if nxt == 217:
+                    return k + 1
+                i = j
+                break
+            continue
+        i += ln
+    return -1
+
 
 def _jpeg_check(report, data, im=None):
     i = 2
@@ -465,11 +519,11 @@ def _jpeg_check(report, data, im=None):
         report.add('info', tr('包含 XMP 元数据块'))
     if comments:
         report.add('info', tr('JPEG 注释段内容'), comments[0][:160])
-    pos = data.rfind(b'\xff\xd9')
-    if pos != -1 and pos + 2 < n:
-        tail = data[pos + 2:]
+    end = _jpeg_eoi_end(data)
+    if end != -1 and end < n:
+        tail = data[end:]
         report.add('warn', tr('JPEG 结尾之后附加了 ') + f'{len(tail)}' + tr(' 字节额外数据'), _describe_tail(tail))
-    elif pos == -1:
+    elif end == -1:
         report.add('danger', tr('JPEG 缺少结束标记 (FFD9)'), tr('文件可能被截断或损坏'))
     if not has_exif:
         report.fact(tr('EXIF 信息'), tr('无（可能被清除，或本来就没有）'))

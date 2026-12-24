@@ -378,7 +378,7 @@ def analyze_mp4(report, data):
             if b'c2pa' in seg or b'jumbf' in seg:
                 report.add('info', tr('包含 C2PA / JUMBF 内容凭证'), tr('可能来自相机、剪辑软件或平台的来源签名'))
                 break
-    if trailing:
+    if trailing and not limited:
         report.add('warn', tr('MP4 末尾附加了 ') + f'{len(trailing)}' + tr(' 字节额外数据'), _describe_tail(trailing))
     elif errors and errors[0][0] == 'truncated':
         pass

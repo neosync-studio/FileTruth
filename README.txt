@@ -1,4 +1,4 @@
-FileTruth 文件真伪检测工具 0.3.4（预览版）
+FileTruth 文件真伪检测工具 0.4.0（预览版）
 ================================================
 提示：英文说明见 README.md。
 
@@ -13,6 +13,10 @@ Windows PowerShell 5.1 重定向生成的 UTF-16 LE 清单；清单解析到 0 �
 0.3.2 加强对抗输入与导出安全：修复 PE 文件内嵌 %PDF- 字符串被误判为 PDF 的问题；修复 MP4 前置 free box 导致检测被绕过的问题；将 PDF 流剥离改为线性耗时；限制 PNG zTXt、ZIP 成员、MP4 盒、JPEG 段与 ID3v2 帧的解压/内存放大；对 CSV 中以公式字符开头的单元格加单引号前缀；CLI 与 GUI 导出拒绝覆盖输入文件（包括通过符号链接指向输入文件）。
 0.3.3 修复硬链接绕过：输出路径如果是指向输入文件的硬链接，CLI 与 GUI 导出同样拒绝写入。
 0.3.4 修复两处解析回归：PNG 数据块超过 100000 上限提前停止解析时，不再误报全部数据块 CRC 校验通过，并继续检查 IEND 之后的附加数据（找不到 IEND 时给出警告）；MP4 检测不再受前 64 个 free box 限制，并支持识别以 styp 开头、包含 moof 的 DASH/fMP4 分片，不再误报缺少 moov 盒。
+0.4.0 新增六组能力，仍然纯本地运行且不引入必须的新依赖：一键生成校验清单（sha256sum / CSV，CLI 与界面均支持）；文件时间线与文档身份卡，自动标出元数据时间矛盾（文本、HTML 报告与界面时间轴窗口）；可复验的 .ftcase 证据包，记录整包与每个文件的 SHA256；在截图热力图之外新增 ELA 与 JPEG Ghost 双压缩线索图；常见高风险下载文件体检（.lnk、.url、.reg、脚本、.hta、.html、.iso / .img）与双扩展名伪装识别；可选 ffmpeg 视频帧级分析（黑场 / 冻结 / 场景切换线索与缩略图导出），没有 ffmpeg 时自动回退到容器分析。
+0.4.0 预览版加固修复：JPEG 按结构扫描真实结束标记，后拼接另一张完整 JPEG 不再漏报；PNG 缺少 IEND 时不再误报全部 CRC 校验通过；ZIP 在尾部含伪造 EOCD 或拼接第二个压缩包时仍定位首个有效压缩包并继续解析；ZIP 内脚本扩展名纳入提示；纯文本中的 %PDF- 不再误判为 PDF；截断的 PE 可选头给出明确损坏结论，Authenticode 证书表不再被误报为附加数据；MP4 截断读取不再误报尾部数据；首次启动 --lang 不再弹出语言选择框或覆盖临时语言；GUI 分析失败会显示具体错误；GNU 转义清单与尾部空格文件名均能正确读取。
+
+这是预览版本：检测结果属于痕迹分析，不能证明绝对真伪，也不保证零缺陷。
 
 二、怎么用
 界面语言支持 English（默认）、简体中文、日本語。
@@ -39,7 +43,12 @@ Windows 为 %USERPROFILE%\.filetruth\config.json，Linux / macOS 为 ~/.filetrut
    「文件夹对比…」对两个文件夹逐文件计算 SHA256，列出新增 / 删除 / 内容已改 / 仅时间变化，并可导出 HTML；
    「历史台账…」把文件夹快照记录进 SQLite（默认 Windows 为 %USERPROFILE%\.filetruth\history.db，
    Linux / macOS 为 ~/.filetruth/history.db，可用 FILETRUTH_CONFIG_DIR 改目录），
-   之后可对比当前文件夹，查看某个文件何时变了大小、结论或哪些结构事实字段。
+   之后可对比当前文件夹，查看某个文件何时变了大小、结论或哪些结构事实字段；
+   「生成校验清单…」对选中的文件或文件夹生成 sha256sum 或 CSV 清单（保存扩展名为 .csv 时写 CSV，否则写 sha256sum 文本）；
+   「文件时间线…」用时间轴窗口展示所选文件的元数据时间，并标出修改早于创建、默认/清零时间、时区异常等矛盾；
+   「生成证据包…」把当前文件的报告、哈希、热力图 / ELA / JPEG Ghost 线索图（ffmpeg 可用时也含视频缩略图）打包为 .ftcase，并记录每个文件和整包的 SHA256；
+   「验证据包…」检查 .ftcase 是否缺文件、多文件、内容被改、清单不一致，并可核对原文件是否仍匹配；
+   「视频帧…」在 ffmpeg 可用时导出最多 6 张视频缩略图；没有 ffmpeg 时仍保留容器级检测结果。
 
 命令行用法（run_cli.bat 或 .venv\Scripts\python.exe -m filetruth）：
   python -m filetruth 文件或文件夹路径
@@ -54,6 +63,11 @@ Windows 为 %USERPROFILE%\.filetruth\config.json，Linux / macOS 为 ~/.filetrut
   python -m filetruth --history record --history-dir 文件夹
   python -m filetruth --history list [--json]
   python -m filetruth --history diff --history-dir 文件夹
+  python -m filetruth --make-manifest 文件或文件夹 -o 清单文件 [--manifest-format sha256sum|csv]
+  python -m filetruth 图片路径 --forensic-maps 输出目录
+  python -m filetruth --case-create 文件 -o 输出.ftcase
+  python -m filetruth --case-verify 证据包.ftcase [--original 原文件] [--json]
+  python -m filetruth 视频路径 --video-frames 输出目录
 
 命令行退出码：
   0  未见明显篡改痕迹（或清单核对全部一致）
@@ -145,6 +159,33 @@ Windows 为 %USERPROFILE%\.filetruth\config.json，Linux / macOS 为 ~/.filetrut
      对修改过的文件列出大小、结论与变化的结构事实字段（例如图片尺寸变化、新增检测发现）
    · 台账只保存在本机用户配置目录，不上传任何数据
 
+11. 清单生成、文件时间线、证据包、压缩线索、下载体检与视频帧（0.4.0）
+   · 一键生成校验清单：扫描文件或文件夹，输出兼容 sha256sum 的清单（哈希 + 两个空格 + 相对路径），
+     或 CSV 清单（path、size、md5、sha1、sha256、kind、verdict 列）。输出文件自身不会写入清单；
+     CSV 使用 UTF-8 带 BOM，并对公式起始字符加单引号保护。清单写到源目录以外时，校验需用 --base 指定源目录。
+   · 文件时间线 / 文档身份卡：汇总文件系统 mtime/ctime、EXIF DateTime/DateTimeOriginal/DateTimeDigitized 与 OffsetTime、
+     XMP CreateDate/ModifyDate/MetadataDate、PDF Info CreationDate/ModDate、Office core.xml 的 created/modified/revision
+     与 app.xml 的 Application、MP4 mvhd 创建/修改时间及 ©day 标签。自动标记：修改早于创建、文件 mtime 明显早于内容创建时间、
+     典型默认或清零时间（1990 年以前，或 1980-01-01 / 2000-01-01）、非法时区偏移、PDF Creator 与 Producer 不一致、
+     EXIF Software 与 XMP CreatorTool 不一致，以及 Office 修订号相对历史台账回退。文本报告、HTML 报告与界面时间轴窗口均展示。
+   · .ftcase 证据包：ZIP 内含 manifest.json、report.json、report.html；图片额外包含 heatmap.png、ela.png、jpeg_ghost.png；
+     ffmpeg 可用且视频可解码时额外包含 frames/frame_NN.jpg。每个文件记录大小与 SHA256，manifest.json 另含规范内容摘要 content_sha256。
+     复验可检出缺文件、清单外多出的文件、不安全路径、重名、大小或哈希不一致、报告结论与清单不一致，并可用 --original 核对原文件；
+     整包 SHA256 会一并输出。
+   · ELA 与 JPEG Ghost 线索图：在原有截图热力图之外，生成 Error Level Analysis（按固定 JPEG 质量重压后放大误差）
+     与 JPEG Ghost（在质量 50 到 95 间多次重压，放大误差最低的差异图），并把统计值写入检测事实与提示。
+     两者只是调查线索，在锐利边缘、文字、拼图、渐变或正常二次压缩下可能误报，不能单独作为篡改证据。
+   · 日常高风险下载文件体检：解析 .lnk 的目标、参数、CLSID，检查 cmd / PowerShell / mshta / wscript、隐藏窗口、编码命令等链式调用；
+     检查 .url 的危险协议（javascript:、vbscript:、ms-msdt: 等）、IP 主机、Punycode、@ 用户信息、短链与可执行文件下载；
+     检查 .reg 是否写入 Run / RunOnce 自启动、关闭安全防护或 UAC、无文件执行项；
+     检查脚本（.js/.jse/.vbs/.vbe/.wsf/.wsh/.ps1/.bat/.cmd）中的外链、长 Base64、编码命令、eval/iex、WScript.Shell / ActiveX、
+     下载调用、隐藏窗口与混淆特征；.hta 额外提示可执行脚本风险；.html 检查脚本、事件处理器、iframe、eval/atob 与向外提交的表单；
+     .iso / .img 按 ISO 9660 解析（最多 300 个目录项）列出其中的可执行或脚本文件，非 ISO 镜像给出容器类提示。
+     invoice.pdf.js 这类双扩展名伪装直接判为危险。
+   · 可选 ffmpeg 视频帧级分析：在 PATH 或 FILETRUTH_FFMPEG 中找到 ffmpeg 时，对不超过 2 GB 的视频运行
+     blackdetect、freezedetect 与场景切换检测，并提示场景切换 / 黑场 / 冻结在正常剪辑视频中也可能出现；
+     支持导出最多 6 张 JPEG 缩略图（优先场景切换帧，否则均匀取帧）。没有 ffmpeg 或解码失败时保留容器分析，并给出回退提示。
+
 四、结论分级
 [正常] 通过的结构性检查
 [提示] 值得知道的信息，不一定有问题
@@ -163,7 +204,7 @@ Windows 为 %USERPROFILE%\.filetruth\config.json，Linux / macOS 为 ~/.filetrut
 7. 目前不解析 RAR / 7z 内部文件列表，不解析旧版 doc/xls 的作者等属性，未做单文件 exe 打包。
 8. 截图鉴伪与 JPEG 一致性扫描采用轻量本地启发式（局部高频残差 + JPEG 重压缩误差），
    不引入重型 AI/ML 分割模型，不能证明某个区域一定被编辑；
-   视频/音频检测停留在容器与标签层，不逐帧解码全部媒体流；
+   视频/音频检测停留在容器与标签层，不逐帧解码全部媒体流（0.4.0 起仅在 ffmpeg 可用时做可选帧级分析）；
    文件夹对比按相对路径匹配，重命名会表现为一条删除加一条新增；
    历史快照按记录时的界面语言保存事实字段，切换语言后再对比可能影响字段名称匹配。
 9. 对抗输入限制与导出安全（0.3.2）：
@@ -177,6 +218,21 @@ Windows 为 %USERPROFILE%\.filetruth\config.json，Linux / macOS 为 ~/.filetrut
    超过 6400 万像素的图片跳过完整解码与热力图生成，热力图输入文件上限 400 MB；
    CSV 导出对以 = + - @ 制表符或回车开头的单元格加单引号前缀；
    CLI 与 GUI 导出拒绝覆盖任何输入文件（包括符号链接或硬链接指向输入文件），CLI 返回退出码 3 且原文件保持不变。
+10. 0.4.0 新增限制与注意事项：时间线结论属于元数据线索，PDF Creator/Producer、EXIF Software/XMP CreatorTool 不一致
+    也可能只是正常导出或编辑流程造成；修订号回退检测只对该文件曾被本地历史台账记录过的情况有效。
+    .ftcase 能发现报告等打包内容被意外或简单改动，但不是数字签名；如需更强证据，请把整包 SHA256 另存到可信位置。
+    ELA 与 JPEG Ghost 只是调查线索，不能证明篡改。脚本、HTML、注册表与快捷方式规则属于启发式判断，
+    可能误报正常的运维脚本或安装程序，请结合命中的证据阅读。ISO 9660 最多解析 300 个目录项，不支持仅 UDF 的镜像，
+    也不解包镜像内部的压缩包。视频帧分析依赖 ffmpeg（或 FILETRUTH_FFMPEG），超过 2 GB 跳过，最多导出 6 张缩略图；
+    场景切换、黑场与冻结在剪辑过的视频里可能属于正常现象；没有 ffmpeg 时只做容器分析。
+    生成清单使用相对源目录的路径，清单放在别处校验时需加 --base 源目录；
+    如果源目录里已存在另一个旧清单文件，生成新清单时会把它当作普通文件一并写入，除非输出路径正好覆盖它。
+11. 0.4.0 预览版已知边界：GIF 末尾附加数据只检查最后一个字节，后拼接另一张完整 GIF 可能漏报；
+    加密 ZIP 条目因无法在无密码情况下完成标准解压校验，可能被记为 CRC 校验异常；
+    PDF 在 %%EOF 之后 32 字节以内的非空白追加会被当作填充忽略；
+    MP3 只解析首个 MPEG 帧，未向后扫描音频帧尾部的附加负载；
+    ffmpeg 帧分析单步超时 20 秒，超时提示可能表述为无法解码；
+    以文档或图片扩展名伪装的 .lnk / .hta / 脚本目前只给警告而非高风险。
 
 六、右键菜单开关说明
 默认关闭，不会自动修改系统。
@@ -196,14 +252,18 @@ HKEY_CURRENT_USER\Software\Classes\Directory\shell\FileTruth，关闭时删除�
     engine.py           总调度：哈希、类型识别、分派检测器
     magic.py            文件头魔数识别与扩展名核对
     image_check.py      图片结构、EXIF、XMP、PNG/JPEG 块分析、量化表与缩略图取证
-    screenshot_check.py 截图启发式扫描与热力图渲染（仅依赖 Pillow）
+    screenshot_check.py 截图启发式扫描、热力图、ELA 与 JPEG Ghost 线索图渲染（仅依赖 Pillow）
     video_check.py      MP4/MOV 盒解析与 MP3/ID3 容器取证
+    timeline.py         文件时间线 / 文档身份卡与时间矛盾检测
+    risky_check.py      .lnk、.url、.reg、脚本、.hta、.html 与 ISO/IMG 镜像下载安全体检
+    video_frames.py     可选 ffmpeg 帧级分析与缩略图导出
+    case.py             .ftcase 证据包生成与复验
     tree_compare.py     文件夹 A/B 递归对比与 HTML 导出
     history.py          SQLite 本地文件历史台账（记录 / 列表 / 对比）
     pdf_check.py        PDF 结构、增量更新、危险动作分析
     pe_check.py         PE 结构、加壳特征、校验和、数字签名
     archive_check.py    Office / ZIP / OLE 分析
-    batch.py            批量扫描、哈希清单核对、HTML/CSV 报告导出
+    batch.py            批量扫描、哈希清单生成/核对、HTML/CSV 报告导出
     shellmenu.py        Windows 资源管理器右键菜单开关（HKCU）
     report_text.py      报告文本渲染
     i18n.py             语言选择、持久化与翻译查找
@@ -224,4 +284,4 @@ HKEY_CURRENT_USER\Software\Classes\Directory\shell\FileTruth，关闭时删除�
 八、重新跑测试
   .venv\Scripts\python.exe tests\make_samples.py
   .venv\Scripts\python.exe tests\run_tests.py
-最近一次结果：Windows 本地 167 passed, 0 failed；云主机 Linux 169 passed, 0 failed。
+最近一次结果：Windows 本地 262 passed, 0 failed；云主机 Linux 264 passed, 0 failed。

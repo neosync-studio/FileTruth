@@ -1,4 +1,4 @@
-FileTruth File Authenticity Check Tool 0.3.4 (preview)
+FileTruth File Authenticity Check Tool 0.4.0 (preview)
 
 1. What is this
 A fully local file authenticity inspection tool. It does not upload any file and does not use the network.
@@ -9,6 +9,10 @@ Version 0.3.1 fixes hash manifest parsing: GNU --tag / BSD lines with a space be
 Version 0.3.2 hardens adversarial input handling and export safety: PE files containing a %PDF- string are no longer misclassified; MP4 files with a leading free box are still detected; PDF stream stripping is linear-time; decompression and memory bombs in PNG zTXt, ZIP members, MP4 boxes, JPEG segments and ID3v2 frames are bounded; CSV cells starting with formula characters are neutralized; and CLI/GUI exports refuse to overwrite input files, including symbolic links.
 Version 0.3.3 closes a hard-link bypass: output paths that are hard links to an input file are also rejected by CLI and GUI exports.
 Version 0.3.4 fixes two parsing regressions: when a PNG exceeds the 100000-chunk limit, the report no longer claims all chunk CRCs passed and still checks for trailing data after IEND (reporting a warning if IEND is not found); MP4 detection now skips past more than 64 leading free boxes and recognizes DASH/fMP4 segments that start with styp and contain moof without falsely warning about a missing moov.
+Version 0.4.0 adds six groups of capabilities, still fully local and with no new required dependencies: one-click checksum manifest generation (sha256sum / CSV, CLI and GUI); a file timeline / document identity card with metadata time-contradiction detection (text, HTML and a GUI timeline window); verifiable .ftcase evidence packages with package and per-artifact SHA256; ELA and JPEG Ghost double-compression clue images alongside the screenshot heatmap; a download-safety check for risky everyday file types (.lnk, .url, .reg, scripts, .hta, .html, .iso / .img) and double-extension disguises; and optional ffmpeg-based video frame analysis with black / freeze / scene-cut clues and thumbnail export that automatically falls back to container-only analysis when ffmpeg is absent.
+Version 0.4.0 preview hardening fixes: JPEG now scans the structural end marker instead of searching for the last FFD9, so a second JPEG appended after the first is detected; PNG reports a missing IEND without claiming every chunk CRC passed; ZIP locates the first valid EOCD even with a fake PK\x05\x06 or a second archive appended and keeps parsing the first archive; script extensions inside ZIPs are flagged; plain text containing %PDF- is no longer misclassified as PDF; truncated PE optional headers give a clear damage verdict and Authenticode certificate tables are excluded from overlay checks; MP4 truncated reads no longer raise false trailing-data warnings; first-launch --lang no longer opens the language chooser or overwrites the temporary language; GUI analysis errors show the actual error text; and GNU-escaped manifest names plus trailing spaces are preserved.
+
+This is a preview release: it is trace analysis, not proof of authenticity, and it is not a guarantee of zero defects.
 
 Supported languages: English (default), Simplified Chinese, Japanese.
 On the very first GUI launch, FileTruth asks you to choose one of the three languages and remembers the choice.
@@ -33,6 +37,11 @@ Environment variables: FILETRUTH_LANG temporarily overrides the language, FILETR
    Screenshot heatmap… shows an overlay where warm colors mark regions with more abnormal local texture or JPEG recompression error; save it as PNG if needed.
    Folder compare… hashes two folders and lists added / deleted / content modified / time-only changed files, with HTML export.
    History ledger… records folder snapshots in SQLite (by default %USERPROFILE%\.filetruth\history.db on Windows, ~/.filetruth/history.db on Linux/macOS; FILETRUTH_CONFIG_DIR relocates it) and compares a folder against its latest snapshot, showing size, verdict and metadata field changes.
+   Generate checksum manifest… writes a sha256sum or CSV manifest for the selected file or folder (the save extension .csv selects CSV, otherwise sha256sum text).
+   File timeline… opens a visual timeline of the selected file's metadata and flags time contradictions such as modified earlier than created, reset/default dates or invalid time zones.
+   Create evidence package… packs the selected file's report, hashes, heatmap / ELA / JPEG Ghost clue images (and video frames when ffmpeg is available) into a .ftcase ZIP with per-artifact and whole-package SHA256.
+   Verify evidence package… checks a .ftcase for missing, extra or modified members, manifest consistency and (optionally) whether a chosen original file still matches.
+   Video frames… exports up to six video frame thumbnails when ffmpeg is available; without ffmpeg the video is still analysed at container level.
 
 Command line usage (run_cli.bat or .venv\Scripts\python.exe -m filetruth):
   python -m filetruth <file or folder>
@@ -48,6 +57,11 @@ Command line usage (run_cli.bat or .venv\Scripts\python.exe -m filetruth):
   python -m filetruth --history record --history-dir DIR
   python -m filetruth --history list [--json]
   python -m filetruth --history diff --history-dir DIR
+  python -m filetruth --make-manifest FILE_OR_DIR -o MANIFEST [--manifest-format sha256sum|csv]
+  python -m filetruth IMAGE --forensic-maps OUT_DIR
+  python -m filetruth --case-create FILE -o OUT.ftcase
+  python -m filetruth --case-verify CASE.ftcase [--original FILE] [--json]
+  python -m filetruth VIDEO --video-frames OUT_DIR
 
 Exit codes:
   0  No obvious signs of tampering (or every manifest entry is OK)
@@ -129,6 +143,14 @@ Exit codes:
   · Compare a folder's current state against its latest snapshot: detects added, deleted, modified and time-only changed files, and for modified files lists size / verdict / changed structural fact labels (for example image dimensions or new findings)
   · The ledger lives in the user configuration directory and never uploads data
 
+3.11 Checksum manifest generation, file timeline, evidence packages, compression clues, download safety and video frames (0.4.0)
+  · One-click checksum manifest: scan a file or folder and write a sha256sum-compatible manifest (hash + two spaces + relative path) or a CSV manifest with path, size, MD5, SHA1, SHA256, detected kind and verdict. The output file itself is excluded from the scan. CSV uses UTF-8 with BOM and neutralizes formula-leading cells. Manifests written outside the source folder can be verified with --base SOURCE_DIR.
+  · File timeline / document identity card: collect creation and modification times from filesystem mtime/ctime, EXIF DateTime/DateTimeOriginal/DateTimeDigitized and OffsetTime, XMP CreateDate/ModifyDate/MetadataDate, PDF Info CreationDate/ModDate, Office core.xml created/modified/revision and app.xml Application, and MP4 mvhd creation/modification plus ©day tags. Flag modified earlier than created, file mtime much earlier than content creation, typical reset/default dates (before 1990, or 1980-01-01 / 2000-01-01), invalid time-zone offsets, PDF Creator versus Producer differences, EXIF Software versus XMP CreatorTool differences, and Office revision number rollback compared with the history ledger. Shown in the text report, in HTML reports and in a GUI timeline window.
+  · .ftcase evidence package: a ZIP containing manifest.json, report.json, report.html and, for images, heatmap.png, ela.png and jpeg_ghost.png (and frames/frame_NN.jpg for decodable videos when ffmpeg is available). Each artifact has size and SHA256; manifest.json stores a canonical content_sha256. Verification detects missing files, undeclared extra files, unsafe paths, duplicate names, size or hash mismatches, manifest/report verdict mismatches and optionally compares against the original file with --original. The whole package SHA256 is also printed and returned.
+  · ELA and JPEG Ghost clues: alongside the existing screenshot heatmap, generate an Error Level Analysis image (re-save at a fixed JPEG quality and amplify the error) and a JPEG Ghost image (re-save at several qualities from 50 to 95 and amplify the lowest-error difference). Summary statistics are added as facts and info notes. Both are investigative clues only and can false-positive on sharp edges, text, collages, gradients or ordinary double compression.
+  · Download safety check for everyday risky files: Windows shortcuts (.lnk) are parsed for target, arguments, CLSID and suspicious cmd / PowerShell / mshta / wscript / hidden-window / encoded-command chains; Internet shortcuts (.url) are checked for dangerous protocols (javascript:, vbscript:, ms-msdt: and similar), IP hosts, Punycode, user-info (@), shorteners and executable downloads; .reg files are checked for Run / RunOnce autostarts and security-disable or fileless-execution keys; scripts (.js/.jse/.vbs/.vbe/.wsf/.wsh/.ps1/.bat/.cmd) are checked for external URLs, long Base64 strings, encoded commands, eval/iex, WScript.Shell / ActiveX objects, download calls, hidden windows and obfuscation; .hta files get an extra warning; .html pages are checked for scripts, event handlers, iframes, eval/atob and externally submitting forms; .iso / .img images are parsed as ISO 9660 (up to 300 directory entries) to list executable or script files inside, with non-ISO images warned as container types. Double-extension disguises such as invoice.pdf.js are flagged as danger.
+  · Optional ffmpeg video frame analysis: when ffmpeg is found on PATH or via FILETRUTH_FFMPEG, run blackdetect, freezedetect and scene-change detection over videos up to 2 GB, add an info clue noting that scene cuts / black frames / freezes can be normal in edited videos, and allow exporting up to six JPEG thumbnails (scene-start frames when available, otherwise evenly spaced frames). When ffmpeg is absent or decoding fails, the container analysis still runs and an info note explains the fallback.
+
 4. Severity levels
 [OK]      A structural check passed
 [Info]    Useful information, not necessarily a problem
@@ -145,6 +167,8 @@ Exit codes:
 7. RAR / 7z internal listings are not parsed, legacy doc/xls author properties are not parsed, and there is no single-file exe packaging.
 8. The screenshot heatmap and JPEG consistency scan use lightweight local heuristics (high-frequency residuals plus JPEG recompression error); they do not run heavy AI/ML segmentation models and cannot prove that a specific region was edited. MP4/MOV/MP3 inspection is container and tag level; it does not decode every media frame. Folder comparison matches relative paths only, so renamed files appear as one deletion plus one addition. History snapshots store the latest facts in the language used when recorded; switching languages between snapshots may affect fact-label comparison.
 9. Adversarial input limits and export safety (0.3.2): PDF stream stripping is linear-time and metadata literals are capped at 64 KB each; PNG text chunks are capped at 1 MB per chunk and 2 MB total with at most 100000 PNG chunks; JPEG parsing is capped at 20000 segments and 32 MB of segment payload; MP4 box parsing is capped at 50000 boxes per container; ID3v2 parsing is capped at 5000 frames; ZIP full CRC verification is skipped (with warning or info) when an archive expands beyond 256 MB or exceeds 50 MB with a compression ratio above 100, and Office XML / JAR manifest member reads are capped at 4 MB each. ZIP archives larger than 400 MB are opened from the file path so their central directory is read completely, while trailing-data checks still use only the first 400 MB. Full image decoding and heatmaps are skipped above 64 million pixels, and heatmap files are capped at 400 MB. CSV export prefixes cells starting with = + - @ tab or carriage return with a single quote; CLI and GUI exports refuse to overwrite input files, including through symbolic links or hard links (CLI returns exit code 3).
+10. New 0.4.0 limits and caveats: timeline findings are metadata clues, and software-chain differences such as PDF Creator versus Producer or EXIF Software versus XMP CreatorTool can simply come from normal export or editing workflows; revision rollback detection only has data for files previously recorded in the local history ledger. .ftcase packages detect accidental or unsophisticated modification of packed reports, but they are not digital signatures; if you need third-party tamper evidence, keep the package SHA256 in a separate trusted place. ELA and JPEG Ghost images are investigative clues and are not proof of tampering. Script, HTML, registry and shortcut checks are heuristic rules and may flag legitimate administration or installer files; inspect the matched evidence instead of relying only on the verdict. ISO 9660 parsing reads up to 300 directory entries, does not support UDF-only images, and does not open archives inside the image. Video frame analysis requires ffmpeg (or FILETRUTH_FFMPEG), skips videos larger than 2 GB, exports at most six thumbnails, and scene cuts, black frames and freezes can be normal in edited videos; without ffmpeg only container analysis runs. Manifest generation writes paths relative to the scanned source directory; a manifest placed elsewhere needs --base SOURCE_DIR when verifying. A manifest written into a folder that already contains another manifest file will include that older manifest as an ordinary file unless it is the output path itself.
+11. Known preview limitations in 0.4.0: GIF trailing-data detection checks the final byte, so appending another complete GIF can go unnoticed; encrypted ZIP entries may be reported as CRC failures because standard extraction testing cannot verify them without a password; PDF trailing data within 32 bytes after %%EOF is treated as padding and not warned about; MP3 checks the first MPEG frame and does not scan to the end for trailing payloads; ffmpeg frame analysis uses a 20-second step timeout and may describe a timeout as a decode failure; disguised .lnk / .hta / script files with document or image extensions are reported as warnings rather than high risk.
 
 6. Context menu switch
 Off by default; it never modifies the system automatically.
@@ -164,14 +188,18 @@ It needs no administrator rights and does not affect other users. It stays disab
     engine.py           orchestration: hashes, type detection, detector dispatch
     magic.py            magic-byte detection and extension checks
     image_check.py      image structure, EXIF, XMP, PNG/JPEG chunk analysis, quantization tables and thumbnail forensics
-    screenshot_check.py screenshot heuristic scan and heatmap rendering (Pillow only)
+    screenshot_check.py screenshot heuristic scan, heatmap, ELA and JPEG Ghost rendering (Pillow only)
     video_check.py      MP4/MOV box parsing and MP3/ID3 container forensics
+    timeline.py         file timeline / document identity card and time-contradiction checks
+    risky_check.py      download safety checks for .lnk, .url, .reg, scripts, .hta, .html and ISO/IMG images
+    video_frames.py     optional ffmpeg frame-level analysis and thumbnail export
+    case.py             .ftcase evidence package creation and verification
     tree_compare.py     folder A/B recursive comparison and HTML export
     history.py          SQLite local file history ledger (record / list / diff)
     pdf_check.py        PDF structure, incremental updates, risky action analysis
     pe_check.py         PE structure, packing traits, checksum, digital signature
     archive_check.py    Office / ZIP / OLE analysis
-    batch.py            batch scanning, hash manifest verification, HTML/CSV report export
+    batch.py            batch scanning, hash manifest generation/verification, HTML/CSV report export
     shellmenu.py        Windows Explorer context menu switch (HKCU)
     report_text.py      text report rendering
     i18n.py             language selection, persistence and translation lookup
@@ -197,4 +225,4 @@ It needs no administrator rights and does not affect other users. It stays disab
 On Linux cloud (system Python 3.10 with pillow and tkinterdnd2 in .pylibs310, under xvfb):
   PYTHONPATH=.pylibs310 xvfb-run -a /usr/bin/python3 tests/run_tests.py
 
-Last results: Windows local 167 passed, 0 failed; Linux cloud 169 passed, 0 failed.
+Last results: Windows local 262 passed, 0 failed; Linux cloud 264 passed, 0 failed.

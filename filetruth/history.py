@@ -52,6 +52,7 @@ def _connect(db_path=None):
     conn.execute('CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, root TEXT NOT NULL, root_key TEXT NOT NULL, file_count INTEGER NOT NULL DEFAULT 0)')
     conn.execute('CREATE TABLE IF NOT EXISTS entries (scan_id INTEGER NOT NULL, rel TEXT NOT NULL, path TEXT, size INTEGER, sha256 TEXT, mtime REAL, kind TEXT, kind_label TEXT, verdict TEXT, facts_json TEXT, PRIMARY KEY (scan_id, rel))')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_scans_root_key ON scans(root_key, id)')
+    conn.execute('CREATE TABLE IF NOT EXISTS meta_history (path_key TEXT PRIMARY KEY, path TEXT, revision INTEGER, updated_at TEXT)')
     return conn
 
 
@@ -70,6 +71,16 @@ def record_scan(root, db_path=None, workers=4, progress=None):
             rel = _rel(rep.path, a)
             rows.append((scan_id, rel, rep.path, int(rep.size or 0), rep.hashes.get('sha256', ''), _safe_mtime(rep.path), rep.kind, rep.kind_label, rep.verdict, json.dumps(rep.facts, ensure_ascii=False)))
         conn.executemany('INSERT OR REPLACE INTO entries (scan_id, rel, path, size, sha256, mtime, kind, kind_label, verdict, facts_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', rows)
+        conn.commit()
+        for rep in reports:
+            rev = None
+            try:
+                rev = (rep.timeline or {}).get('revision')
+            except Exception:
+                rev = None
+            if rev is not None:
+                pk = os.path.normcase(os.path.abspath(rep.path))
+                conn.execute('INSERT OR REPLACE INTO meta_history (path_key, path, revision, updated_at) VALUES (?, ?, ?, ?)', (pk, rep.path, int(rev), ts))
         conn.commit()
         return {'id': scan_id, 'ts': ts, 'root': a, 'file_count': len(reports)}
     finally:
@@ -241,3 +252,17 @@ def render_scans(scans):
     for s in scans:
         lines.append(f"#{s['id']}  {s['ts']}  {s['root']}  ({s['file_count']} " + tr('个文件') + ')')
     return '\n'.join(lines)
+
+def get_previous_revision(path, db_path=None):
+    db = os.path.abspath(db_path or default_db_path())
+    if not os.path.isfile(db):
+        return None
+    try:
+        conn = sqlite3.connect(db)
+        try:
+            row = conn.execute('SELECT revision FROM meta_history WHERE path_key = ?', (os.path.normcase(os.path.abspath(path)),)).fetchone()
+            return int(row[0]) if row and row[0] is not None else None
+        finally:
+            conn.close()
+    except Exception:
+        return None

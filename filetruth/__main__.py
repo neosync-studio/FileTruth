@@ -49,7 +49,8 @@ def run():
     if argv:
         from .cli import main
         return main(argv)
-    i18n.first_run_setup()
+    if override is None:
+        i18n.first_run_setup()
     from .gui import main as gui_main
     return gui_main()
 

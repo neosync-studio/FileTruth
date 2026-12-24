@@ -8,7 +8,10 @@ from .magic import IMAGE_KINDS, KIND_LABEL, ZIP_KINDS, check_extension, detect_k
 from .model import Report
 from .pdf_check import analyze_pdf
 from .pe_check import analyze_pe
+from .risky_check import analyze_diskimage, analyze_html, analyze_lnk, analyze_reg, analyze_script, analyze_url
 from .video_check import analyze_mp3, analyze_mp4
+from .video_frames import analyze_video_frames
+from .timeline import analyze_timeline
 from .util import compute_hashes
 MAX_FULL_READ = 400 * 1024 * 1024
 
@@ -38,14 +41,33 @@ def analyze_file(path):
             analyze_ole(rep, data, path)
         elif kind == 'mp4':
             analyze_mp4(rep, data)
+            analyze_video_frames(rep, path)
         elif kind == 'mp3':
             analyze_mp3(rep, data)
+        elif kind == 'lnk':
+            analyze_lnk(rep, data, path)
+        elif kind == 'url':
+            analyze_url(rep, data, path)
+        elif kind == 'reg':
+            analyze_reg(rep, data, path)
+        elif kind == 'script':
+            analyze_script(rep, data, path)
+        elif kind == 'hta':
+            analyze_script(rep, data, path, is_hta=True)
+        elif kind == 'html':
+            analyze_html(rep, data, path)
+        elif kind == 'diskimage':
+            analyze_diskimage(rep, data, path, rep.ext)
         elif kind == 'text':
             rep.add('info', tr('文本文件，不含可校验的结构信息'))
         else:
             rep.add('info', tr('该格式暂不做深度结构检测，仅提供类型识别与哈希'))
     except Exception as e:
         rep.add('warn', tr('深度检测过程出错'), f'{type(e).__name__}: {e}')
+    try:
+        analyze_timeline(rep, path, data, kind)
+    except Exception as e:
+        rep.add('info', tr('时间线分析未完成'), f'{type(e).__name__}: {e}')
     rep.sort()
     return rep
 
@@ -112,4 +134,4 @@ def _diff_stats(a, b):
     return (first, diff_bytes)
 
 def report_to_dict(rep):
-    return {'path': rep.path, 'name': os.path.basename(rep.path), 'size': rep.size, 'kind': rep.kind, 'kind_label': rep.kind_label, 'ext': rep.ext, 'verdict': rep.verdict, 'verdict_text': rep.verdict_text, 'facts': [{'label': l, 'value': v} for l, v in rep.facts], 'findings': [{'level': f.level, 'title': f.title, 'detail': f.detail} for f in rep.findings], 'hashes': rep.hashes}
+    return {'path': rep.path, 'name': os.path.basename(rep.path), 'size': rep.size, 'kind': rep.kind, 'kind_label': rep.kind_label, 'ext': rep.ext, 'verdict': rep.verdict, 'verdict_text': rep.verdict_text, 'facts': [{'label': l, 'value': v} for l, v in rep.facts], 'findings': [{'level': f.level, 'title': f.title, 'detail': f.detail} for f in rep.findings], 'hashes': rep.hashes, 'timeline': rep.timeline, 'video_frames': rep.video_frames}
