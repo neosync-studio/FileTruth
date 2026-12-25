@@ -406,20 +406,15 @@ def _html_is_script_scheme(val):
     return v.startswith('javascript:') or v.startswith('vbscript:')
 
 
-def analyze_html(report, data, path):
-    text = _decode_text(data)
+def _strip_html_comments(text):
     clean = re.sub(r'<!--.*?-->', ' ', text, flags=re.S)
-    clean = re.sub(r'<!--.*$', ' ', clean, flags=re.S)
-    low = clean.lower()
-    issues = []
-    danger = []
-    has_script = False
-    has_event = False
-    has_iframe = False
-    external_form = False
-    meta_refresh = False
-    dynamic = False
-    script_scheme = False
+    return re.sub(r'<!--.*$', ' ', clean, flags=re.S)
+
+
+def _html_scan_flags(clean, depth=0):
+    flags = {'has_script': False, 'has_event': False, 'has_iframe': False,
+             'external_form': False, 'meta_refresh': False, 'dynamic': False,
+             'script_scheme': False}
     i = 0
     n = len(clean)
     while i < n:
@@ -433,17 +428,17 @@ def analyze_html(report, data, path):
             gt = clean.find('>', lt + 1)
             i = n if gt < 0 else gt + 1
             continue
-        if not (nxt.isalpha()):
+        if not nxt.isalpha():
             i = lt + 1
             continue
         name, attrs, tag_end = _html_parse_tag(clean, lt)
         if name == 'script':
-            has_script = True
+            flags['has_script'] = True
             close = re.search(r'</script\s*>', clean[tag_end:], re.I)
             content_end = tag_end + close.start() if close else n
             script_body = clean[tag_end:content_end].lower()
             if re.search(r'(eval\s*\(|atob\s*\(|unescape\s*\(|document\.write\s*\()', script_body):
-                dynamic = True
+                flags['dynamic'] = True
             i = tag_end + close.end() if close else n
             continue
         if name == 'style':
@@ -451,24 +446,45 @@ def analyze_html(report, data, path):
             i = tag_end + close.end() if close else n
             continue
         if name == 'iframe':
-            has_iframe = True
+            flags['has_iframe'] = True
         if name == 'meta':
             he = (attrs.get('http-equiv') or '').strip().lower()
-            if he == 'refresh' or (attrs.get('content') and re.search(r'\burl\s*=', attrs.get('content') or '', re.I) and he == 'refresh'):
-                meta_refresh = True
+            if he == 'refresh':
+                flags['meta_refresh'] = True
         for aname, aval in attrs.items():
             if aname.startswith('on') and len(aname) > 2 and aval is not None:
-                has_event = True
+                flags['has_event'] = True
                 if re.search(r'(eval\s*\(|atob\s*\(|unescape\s*\(|document\.write\s*\()', (aval or '').lower()):
-                    dynamic = True
-            if aname in ('href', 'src', 'action', 'formaction') and aval is not None:
+                    flags['dynamic'] = True
+            if aname in ('href', 'src', 'action', 'formaction', 'xlink:href', 'data') and aval is not None:
                 if _html_is_script_scheme(aval):
-                    script_scheme = True
-                if aname == 'action' and _html_is_external_url(aval):
-                    external_form = True
-                if aname == 'formaction' and _html_is_external_url(aval):
-                    external_form = True
+                    flags['script_scheme'] = True
+            if aname in ('action', 'formaction') and aval is not None:
+                if _html_is_external_url(aval):
+                    flags['external_form'] = True
+            if aname == 'srcdoc' and aval and depth < 3:
+                sub = _html_scan_flags(_strip_html_comments(html.unescape(aval)), depth + 1)
+                for key, val in sub.items():
+                    if val:
+                        flags[key] = True
         i = tag_end
+    return flags
+
+
+def analyze_html(report, data, path):
+    text = _decode_text(data)
+    clean = _strip_html_comments(text)
+    low = clean.lower()
+    issues = []
+    danger = []
+    flags = _html_scan_flags(clean)
+    has_script = flags['has_script']
+    has_event = flags['has_event']
+    has_iframe = flags['has_iframe']
+    external_form = flags['external_form']
+    meta_refresh = flags['meta_refresh']
+    dynamic = flags['dynamic']
+    script_scheme = flags['script_scheme']
     if has_script:
         issues.append(tr('包含 <script> 脚本'))
     if has_event:
@@ -561,7 +577,7 @@ def analyze_diskimage(report, data, path, ext):
     if names is not None:
         report.fact(tr('光盘映像标准'), 'ISO 9660')
         report.fact(tr('镜像内文件数'), len(names))
-        risky = [n for n in names if _ext_in_name(n) in _SCRIPT_EXTS + ('.exe', '.msi', '.lnk', '.url', '.iso', '.img')]
+        risky = [n for n in names if _ext_in_name(n) in _SCRIPT_EXTS + ('.exe', '.com', '.pif', '.cpl', '.msi', '.lnk', '.url', '.reg', '.iso', '.img')]
         if risky:
             report.fact(tr('镜像内可执行/脚本文件'), '、'.join(risky[:10]) + (tr(' 等') if len(risky) > 10 else ''))
             report.add('warn', tr('光盘镜像内含可执行或脚本文件'), tr('共 ') + f'{len(risky)}' + tr(' 个：') + '、'.join(risky[:8]) + tr('。镜像文件常被用来绕过“此文件来自网络”的下载标记，打开后仍会自动获得较高信任'))

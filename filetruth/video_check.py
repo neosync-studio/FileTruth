@@ -219,19 +219,22 @@ def _data_value(data, box):
 
 def _meta_tags(data, meta_box):
     tags = {}
-    start = meta_box['payload'] + 4
-    subs, _, _ = _parse_boxes(data, start, meta_box['end'])
-    ilst = None
-    for b in subs:
-        if b['type'] == 'ilst':
-            ilst = b
-            break
-    if ilst is None:
+    if meta_box['type'] == 'ilst':
+        ilst = meta_box
+    else:
+        start = meta_box['payload'] + 4
+        subs, _, _ = _parse_boxes(data, start, meta_box['end'])
+        ilst = None
         for b in subs:
-            if b['type'] == 'meta':
-                ilst = _child(data, b, 'ilst')
-                if ilst:
-                    break
+            if b['type'] == 'ilst':
+                ilst = b
+                break
+        if ilst is None:
+            for b in subs:
+                if b['type'] == 'meta':
+                    ilst = _child(data, b, 'ilst')
+                    if ilst:
+                        break
     if ilst is None:
         return tags
     items, _, _ = _parse_boxes(data, ilst['payload'], ilst['end'])
@@ -259,6 +262,38 @@ def _find_meta_boxes(data, moov):
         if udta_ilst:
             out.append(udta_ilst)
     return out
+
+
+def _quicktime_udta_tags(data, udta):
+    tags = {}
+    kids, _, _ = _parse_boxes(data, udta['payload'], udta['end'])
+    for box in kids:
+        typ = box['type']
+        if not typ.startswith('\xa9'):
+            continue
+        payload = data[box['payload']:box['end']]
+        val = ''
+        if len(payload) >= 4:
+            n = struct.unpack('>H', payload[:2])[0]
+            if 0 <= n <= len(payload) - 4:
+                val = payload[4:4 + n].decode('utf-8', 'replace').strip('\x00 ')
+        if not val:
+            subkids, _, _ = _parse_boxes(data, box['payload'], box['end'])
+            for sub in subkids:
+                if sub['type'] == 'data':
+                    val = _data_value(data, sub)
+                    if val:
+                        break
+        if not val and payload:
+            try:
+                raw = payload.decode('utf-8')
+            except Exception:
+                raw = payload.decode('latin-1', 'replace')
+            if all((c.isprintable() or c in '\r\n\t ') for c in raw):
+                val = raw.strip('\x00 ')
+        if val:
+            tags[typ] = val
+    return tags
 
 
 def _describe_tail(tail):
@@ -454,9 +489,9 @@ def _analyze_moov(report, data, moov):
             report.fact(tr('编辑列表 (elst)'), tr('有（1 项）'))
     tags = {}
     for meta in _find_meta_boxes(data, moov):
-        if meta['type'] == 'ilst':
-            continue
         tags.update(_meta_tags(data, meta))
+    for udta in _children_of_type(data, moov, 'udta'):
+        tags.update(_quicktime_udta_tags(data, udta))
     if tags:
         mapping = [
             ('©too', tr('编码器标签 (©too)')),

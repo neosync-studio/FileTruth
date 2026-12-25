@@ -7,9 +7,9 @@ from .util import safe_display_text
 KIND_LABEL = {'jpeg': tr('JPEG 图片'), 'png': tr('PNG 图片'), 'gif': tr('GIF 图片'), 'bmp': tr('BMP 图片'), 'webp': tr('WebP 图片'), 'tiff': tr('TIFF 图片'), 'pdf': tr('PDF 文档'), 'pe': tr('Windows 可执行文件 (PE)'), 'elf': tr('Linux 可执行文件 (ELF)'), 'zip': tr('ZIP 压缩包'), 'docx': tr('Word 文档 (docx)'), 'xlsx': tr('Excel 表格 (xlsx)'), 'pptx': tr('PowerPoint 演示文稿 (pptx)'), 'apk': tr('Android 安装包 (apk)'), 'jar': tr('Java 包 (jar)'), 'ole': tr('旧版 Office / MSI 复合文档 (OLE)'), 'rar': tr('RAR 压缩包'), '7z': tr('7z 压缩包'), 'gzip': tr('GZIP 压缩数据'), 'mp4': tr('MP4 / MOV 视频'), 'wav': tr('WAV 音频'), 'mp3': tr('MP3 音频'), 'sqlite': tr('SQLite 数据库'), 'text': tr('文本文件'), 'unknown': tr('未识别格式'), 'lnk': tr('Windows 快捷方式 (.lnk)'), 'url': tr('Internet 快捷方式 (.url)'), 'reg': tr('Windows 注册表脚本 (.reg)'), 'script': tr('可执行脚本'), 'hta': tr('HTML 应用程序 (.hta)'), 'html': tr('HTML 网页'), 'diskimage': tr('磁盘/光盘映像')}
 IMAGE_KINDS = {'jpeg', 'png', 'gif', 'bmp', 'webp', 'tiff'}
 ZIP_KINDS = {'zip', 'docx', 'xlsx', 'pptx', 'apk', 'jar'}
-EXT_MAP = {'.jpg': {'jpeg'}, '.jpeg': {'jpeg'}, '.jpe': {'jpeg'}, '.png': {'png'}, '.gif': {'gif'}, '.bmp': {'bmp'}, '.webp': {'webp'}, '.tif': {'tiff'}, '.tiff': {'tiff'}, '.pdf': {'pdf'}, '.exe': {'pe'}, '.dll': {'pe'}, '.sys': {'pe'}, '.scr': {'pe'}, '.cpl': {'pe'}, '.ocx': {'pe'}, '.com': {'pe'}, '.msi': {'ole'}, '.doc': {'ole'}, '.xls': {'ole'}, '.ppt': {'ole'}, '.docx': {'docx', 'zip'}, '.xlsx': {'xlsx', 'zip'}, '.pptx': {'pptx', 'zip'}, '.zip': {'zip'}, '.apk': {'apk', 'zip'}, '.jar': {'jar', 'zip'}, '.rar': {'rar'}, '.7z': {'7z'}, '.gz': {'gzip'}, '.tgz': {'gzip'}, '.mp4': {'mp4'}, '.mov': {'mp4'}, '.m4v': {'mp4'}, '.m4a': {'mp4'}, '.3gp': {'mp4'}, '.wav': {'wav'}, '.mp3': {'mp3'}, '.db': {'sqlite'}, '.sqlite': {'sqlite'}, '.txt': {'text'}, '.md': {'text'}, '.csv': {'text'}, '.json': {'text'}, '.xml': {'text'}, '.html': {'html', 'text'}, '.htm': {'html', 'text'}, '.js': {'script'}, '.jse': {'script'}, '.vbs': {'script'}, '.vbe': {'script'}, '.wsf': {'script'}, '.wsh': {'script'}, '.ps1': {'script'}, '.bat': {'script'}, '.cmd': {'script'}, '.hta': {'hta'}, '.url': {'url'}, '.lnk': {'lnk'}, '.reg': {'reg'}, '.iso': {'diskimage'}, '.img': {'diskimage'}, '.ini': {'text'}, '.log': {'text'}, '.py': {'text'}, '.c': {'text'}, '.h': {'text'}}
+EXT_MAP = {'.jpg': {'jpeg'}, '.jpeg': {'jpeg'}, '.jpe': {'jpeg'}, '.png': {'png'}, '.gif': {'gif'}, '.bmp': {'bmp'}, '.webp': {'webp'}, '.tif': {'tiff'}, '.tiff': {'tiff'}, '.pdf': {'pdf'}, '.exe': {'pe'}, '.dll': {'pe'}, '.sys': {'pe'}, '.scr': {'pe'}, '.cpl': {'pe'}, '.ocx': {'pe'}, '.com': {'pe'}, '.msi': {'ole'}, '.doc': {'ole'}, '.xls': {'ole'}, '.ppt': {'ole'}, '.docx': {'docx', 'zip'}, '.docm': {'docx', 'zip'}, '.xlsx': {'xlsx', 'zip'}, '.xlsm': {'xlsx', 'zip'}, '.pptx': {'pptx', 'zip'}, '.pptm': {'pptx', 'zip'}, '.zip': {'zip'}, '.apk': {'apk', 'zip'}, '.jar': {'jar', 'zip'}, '.rar': {'rar'}, '.7z': {'7z'}, '.gz': {'gzip'}, '.tgz': {'gzip'}, '.mp4': {'mp4'}, '.mov': {'mp4'}, '.m4v': {'mp4'}, '.m4a': {'mp4'}, '.3gp': {'mp4'}, '.wav': {'wav'}, '.mp3': {'mp3'}, '.db': {'sqlite'}, '.sqlite': {'sqlite'}, '.txt': {'text'}, '.md': {'text'}, '.csv': {'text'}, '.json': {'text'}, '.xml': {'text'}, '.html': {'html', 'text'}, '.htm': {'html', 'text'}, '.svg': {'html'}, '.js': {'script'}, '.jse': {'script'}, '.vbs': {'script'}, '.vbe': {'script'}, '.wsf': {'script'}, '.wsh': {'script'}, '.ps1': {'script'}, '.bat': {'script'}, '.cmd': {'script'}, '.hta': {'hta'}, '.url': {'url'}, '.lnk': {'lnk'}, '.reg': {'reg'}, '.iso': {'diskimage'}, '.img': {'diskimage'}, '.ini': {'text'}, '.log': {'text'}, '.py': {'text'}, '.c': {'text'}, '.h': {'text'}}
 EXECUTABLE_EXTS = {'.exe', '.scr', '.com', '.pif', '.bat', '.cmd', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.ps1', '.hta', '.msi', '.lnk', '.url', '.reg', '.dll'}
-DOC_EXTS = {'.pdf', '.doc', '.docx', '.docm', '.xls', '.xlsx', '.xlsm', '.ppt', '.pptx', '.pptm', '.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp', '.txt', '.csv'}
+DOC_EXTS = {'.pdf', '.doc', '.docx', '.docm', '.xls', '.xlsx', '.xlsm', '.ppt', '.pptx', '.pptm', '.jpg', '.jpeg', '.tif', '.tiff', '.png', '.bmp', '.gif', '.webp', '.svg', '.txt', '.md', '.markdown', '.csv', '.json', '.xml', '.html', '.htm', '.rtf', '.mp3', '.wav', '.mp4', '.mov', '.m4v', '.m4a', '.3gp', '.zip', '.rar', '.7z', '.gz', '.tgz', '.apk', '.jar', '.iso', '.img', '.js', '.vbs', '.vbe', '.wsf', '.ps1', '.bat', '.cmd', '.hta', '.py', '.lnk', '.url', '.reg'}
 PNG_SIG = b'\x89PNG\r\n\x1a\n'
 OLE_SIG = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'
 LNK_CLSID = b'\x01\x14\x02\x00\x00\x00\x00\x00\xc0\x00\x00\x00\x00\x00\x00\x46'
@@ -134,6 +134,18 @@ def _looks_bmp(d):
     return off >= 14 + dib
 
 
+def _looks_mpeg_audio_header(d):
+    if len(d) < 4 or d[:2] == b'\xff\xfe' or d[0] != 0xFF or (d[1] & 0xE0) != 0xE0:
+        return False
+    vbits = (d[1] >> 3) & 3
+    lbits = (d[1] >> 1) & 3
+    if vbits == 1 or lbits == 0:
+        return False
+    br_idx = (d[2] >> 4) & 15
+    sr_idx = (d[2] >> 2) & 3
+    return br_idx not in (0, 15) and sr_idx != 3
+
+
 def _looks_id3_header(d):
     if len(d) < 10 or d[:3] != b'ID3':
         return False
@@ -151,13 +163,24 @@ _TEXT_DOC_EXTS = {'.md', '.markdown', '.rst', '.txt'}
 
 def _html_lead_info(low):
     lead = low.lstrip()
-    while lead.startswith('<!--'):
-        end = lead.find('-->')
-        if end < 0:
-            break
-        lead = lead[end + 3:].lstrip()
+    while True:
+        if lead.startswith('<!--'):
+            end = lead.find('-->')
+            if end < 0:
+                break
+            lead = lead[end + 3:].lstrip()
+            continue
+        if lead.startswith('<?'):
+            end = lead.find('?>')
+            if end < 0:
+                break
+            lead = lead[end + 2:].lstrip()
+            continue
+        break
     if lead.startswith('<!doctype html'):
         return ('doctype', lead)
+    if lead.startswith('<!doctype svg'):
+        return ('svg', lead)
     mt = re.match(r'<([a-z][a-z0-9:-]*)(?=[\s/>])', lead)
     return (mt.group(1) if mt else '', lead)
 
@@ -169,9 +192,9 @@ def _looks_html_lead(low):
 
 def _looks_html_strong(low, doc_ext=False):
     tag, lead = _html_lead_info(low)
-    if tag == 'doctype' or tag in _HTML_DOC_TAGS:
+    if tag in ('doctype', 'svg') or tag in _HTML_DOC_TAGS:
         return True
-    if not doc_ext and tag in _HTML_RISKY_TAGS:
+    if tag in _HTML_RISKY_TAGS:
         return True
     if not doc_ext and tag in _HTML_LEAD_TAGS and re.search(r'<(?:form|script|iframe)\b', low[:4096]):
         return True
@@ -206,7 +229,7 @@ def detect_kind(path, data):
         return 'bmp'
     if d[:4] == b'RIFF' and d[8:12] == b'WEBP':
         return 'webp'
-    if d[:4] in (b'II*\x00', b'MM\x00*'):
+    if d[:4] in (b'II*\x00', b'MM\x00*', b'II+\x00', b'MM\x00+'):
         return 'tiff'
     if d[:4] == b'\x7fELF':
         return 'elf'
@@ -228,7 +251,7 @@ def detect_kind(path, data):
         return 'mp4'
     if d[:4] == b'RIFF' and d[8:12] == b'WAVE':
         return 'wav'
-    if _looks_id3_header(d) or d[:2] in (b'\xff\xfb', b'\xff\xf3', b'\xff\xf2'):
+    if _looks_id3_header(d) or _looks_mpeg_audio_header(d):
         return 'mp3'
     if d[:16] == b'SQLite format 3\x00':
         return 'sqlite'

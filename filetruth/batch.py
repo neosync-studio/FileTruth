@@ -168,6 +168,14 @@ def _same_file_target(a, b):
         return False
 
 
+def _is_previous_manifest(path):
+    try:
+        entries, bad = _parse_manifest(path)
+        return bool(entries) and not bad
+    except Exception:
+        return False
+
+
 def make_manifest(source, out_path, fmt='sha256sum', progress=None):
     source = os.path.abspath(source)
     out_path = os.path.abspath(out_path)
@@ -200,6 +208,9 @@ def make_manifest(source, out_path, fmt='sha256sum', progress=None):
                 raise ValueError(tr('输出路径不能与输入文件相同，请换一个文件名'))
         if out_exists and not any(_norm_abs_path(fp) == out_norm for fp in files):
             if output_conflicts_with_input_tree(out_path, [source]):
+                raise ValueError(tr('输出路径不能与输入文件相同，请换一个文件名'))
+        if out_exists and any(_norm_abs_path(fp) == out_norm for fp in files):
+            if not _is_previous_manifest(out_path):
                 raise ValueError(tr('输出路径不能与输入文件相同，请换一个文件名'))
         if out_exists:
             for walk_root, _dirs, walk_files in os.walk(source, followlinks=False):

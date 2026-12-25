@@ -229,8 +229,8 @@ def _extract_image(path, data, events, anomalies, info):
 
 def _extract_pdf(data, events, anomalies, info):
     try:
-        from .pdf_check import _extract_info, _pdf_date, _strip_streams
-        meta = _extract_info(_strip_streams(data or b''))
+        from .pdf_check import _extract_info, _pdf_date, _strip_streams, _pdf_scan_window
+        meta = _extract_info(_pdf_scan_window(_strip_streams(data or b'')))
         for key, label, role in (('CreationDate', 'PDF 创建时间 (Info/CreationDate)', 'created'), ('ModDate', 'PDF 修改时间 (Info/ModDate)', 'modified')):
             raw = meta.get(key)
             if not raw:
@@ -303,22 +303,21 @@ def _extract_mp4(data, events, anomalies, info):
         if not moovs:
             return
         mvhd_box = vc._child(data, moovs[0], 'mvhd')
-        if not mvhd_box:
-            return
-        mvhd = vc._parse_mvhd(data, mvhd_box)
-        for key, label, role in (('creation', '视频创建时间 (mvhd)', 'created'), ('modification', '视频修改时间 (mvhd)', 'modified')):
-            sec = int(mvhd.get(key) or 0)
-            if sec <= 0:
-                continue
-            dt = datetime.datetime(1904, 1, 1, tzinfo=_UTC) + datetime.timedelta(seconds=sec)
-            _check_default_time(dt, label, anomalies)
-            _add_event(events, dt, vc._fmt_time(sec), tr(label), 'MP4 mvhd', f'role={role}')
-            info.setdefault('meta_times', []).append(('mp4', role, dt, label))
+        if mvhd_box:
+            mvhd = vc._parse_mvhd(data, mvhd_box)
+            for key, label, role in (('creation', '视频创建时间 (mvhd)', 'created'), ('modification', '视频修改时间 (mvhd)', 'modified')):
+                sec = int((mvhd or {}).get(key) or 0)
+                if sec <= 0:
+                    continue
+                dt = datetime.datetime(1904, 1, 1, tzinfo=_UTC) + datetime.timedelta(seconds=sec)
+                _check_default_time(dt, label, anomalies)
+                _add_event(events, dt, vc._fmt_time(sec), tr(label), 'MP4 mvhd', f'role={role}')
+                info.setdefault('meta_times', []).append(('mp4', role, dt, label))
         tags = {}
         for meta in vc._find_meta_boxes(data, moovs[0]):
-            if meta['type'] == 'ilst':
-                continue
             tags.update(vc._meta_tags(data, meta))
+        for udta in vc._children_of_type(data, moovs[0], 'udta'):
+            tags.update(vc._quicktime_udta_tags(data, udta))
         info['mp4_encoder'] = tags.get('©too', '') or tags.get('©swr', '') or tags.get('©enc', '')
         day = tags.get('©day', '')
         if day:

@@ -3,6 +3,14 @@ from .i18n import tr
 import re
 from .model import Report
 INFO_KEYS = (b'Title', b'Author', b'Creator', b'Producer', b'CreationDate', b'ModDate', b'Subject', b'Keywords')
+PDF_MAX_SCAN_BYTES = 16 * 1024 * 1024
+
+
+def _pdf_scan_window(visible):
+    if len(visible) <= PDF_MAX_SCAN_BYTES:
+        return visible
+    half = PDF_MAX_SCAN_BYTES // 2
+    return visible[:half] + b'\n' + visible[-half:]
 
 def _pdf_literal(data, start, max_len=65536):
     depth = 0
@@ -64,11 +72,22 @@ def _decode_pdf_text(b):
     except Exception:
         return b.decode('latin-1', 'replace')
 
+_PDF_COMMENT_RUN_RE = re.compile(rb'[^%(<]+')
+_PDF_SCAN_RUN_RE = re.compile(rb'[^%(</]+')
+_PDF_WS_RUN_RE = re.compile(rb'[\x00\t\n\x0c\r ]+')
+_PDF_WORD_RUN_RE = re.compile(rb'[^\x00\t\n\x0c\r ()<>\[\]{}/%]+')
+
+
 def _strip_pdf_comments(data):
     out = bytearray()
     i = 0
     n = len(data)
     while i < n:
+        m = _PDF_COMMENT_RUN_RE.match(data, i)
+        if m:
+            out += m.group()
+            i = m.end()
+            continue
         b = data[i]
         if b == 37:
             j = i
@@ -101,10 +120,14 @@ def _pdf_name_boundary(name):
 
 
 def _has_pdf_name(scan, name):
+    if name not in scan:
+        return False
     return re.search(_pdf_name_boundary(name), scan) is not None
 
 
 def _count_pdf_name(scan, name):
+    if name not in scan:
+        return 0
     return len(re.findall(_pdf_name_boundary(name), scan))
 
 
@@ -182,11 +205,34 @@ def _parse_info_dict(clean_dict):
 
 
 def _find_object_dict(scan, num, gen):
-    pat = re.compile(b'(?<![0-9])' + re.escape(num) + b'\\s+' + re.escape(gen) + b'\\s+obj(?=[\x00\t\n\x0c\r ()<>\\[\\]{}/%])')
     found = None
-    for m in pat.finditer(scan):
-        j = m.end()
-        while j < len(scan) and scan[j] in _PDF_WS:
+    n = len(scan)
+    pos = 0
+    while True:
+        p = scan.find(num, pos)
+        if p < 0:
+            break
+        pos = p + 1
+        if p > 0 and 48 <= scan[p - 1] <= 57:
+            continue
+        k = p + len(num)
+        while k < n and scan[k] in _PDF_WS:
+            k += 1
+        gstart = k
+        while k < n and 48 <= scan[k] <= 57:
+            k += 1
+        if k == gstart or scan[gstart:k] != gen:
+            continue
+        ws2 = k
+        while k < n and scan[k] in _PDF_WS:
+            k += 1
+        if k == ws2 or scan[k:k + 3] != b'obj':
+            continue
+        k += 3
+        if k >= n or (scan[k] not in _PDF_WS and scan[k] not in _PDF_DELIMS):
+            continue
+        j = k
+        while j < n and scan[j] in _PDF_WS:
             j += 1
         if scan[j:j + 2] == b'<<':
             end = _pdf_dict_end(scan, j)
@@ -289,8 +335,11 @@ def _find_endstream(data, start):
         pos = end + 1
 
 
+_PDF_BLANK_TABLE = bytes(10 if i == 10 else 13 if i == 13 else 32 for i in range(256))
+
+
 def _blank_bytes(seg):
-    return bytes(10 if c == 10 else 13 if c == 13 else 32 for c in seg)
+    return seg.translate(_PDF_BLANK_TABLE)
 
 
 def _strip_streams(data, preserve_offsets=False):
@@ -331,13 +380,18 @@ def _strip_streams(data, preserve_offsets=False):
             out += data[i:j]
             i = j
             continue
-        if b in _PDF_WS or b in b'[]{}':
+        if b in _PDF_WS:
+            m = _PDF_WS_RUN_RE.match(data, i)
+            j = m.end() if m else i + 1
+            out += data[i:j]
+            i = j
+            continue
+        if b in b'[]{}':
             out.append(b)
             i += 1
             continue
-        j = i
-        while j < n and data[j] not in _PDF_WS and data[j] not in _PDF_DELIMS:
-            j += 1
+        m = _PDF_WORD_RUN_RE.match(data, i)
+        j = m.end() if m else i
         if j == i:
             out.append(b)
             i += 1
@@ -403,6 +457,11 @@ def _pdf_scan_view(visible):
     i = 0
     n = len(visible)
     while i < n:
+        m = _PDF_SCAN_RUN_RE.match(visible, i)
+        if m:
+            out += m.group()
+            i = m.end()
+            continue
         b = visible[i]
         if b == 37:
             j = i
@@ -460,14 +519,24 @@ def analyze_pdf(report, data):
     else:
         report.add('warn', tr('文件头缺少 %PDF- 标识'), tr('不符合标准 PDF 开头，可能是改后缀得到的文件'))
     visible = _strip_streams(data)
-    scan = _pdf_scan_view(visible)
-    visible_off = _strip_streams(data, preserve_offsets=True)
-    scan_off = _pdf_scan_view(visible_off)
-    eof_count = len(re.findall(b'%%EOF', scan))
+    partial = len(visible) > PDF_MAX_SCAN_BYTES
+    if partial:
+        scan_visible = _pdf_scan_window(visible)
+        report.add('info', tr('PDF 去除流数据后仍超过 ') + f'{PDF_MAX_SCAN_BYTES // (1024 * 1024)}' + tr(' MB，仅抽样扫描首尾部分'), tr('完整文件仍参与哈希计算；超大的非流数据部分未逐字节扫描'))
+    else:
+        scan_visible = visible
+    scan = _pdf_scan_view(scan_visible)
+    if partial:
+        pos = data.rfind(b'%%EOF')
+    else:
+        visible_off = _strip_streams(data, preserve_offsets=True)
+        scan_off = _pdf_scan_view(visible_off)
+        pos = scan_off.rfind(b'%%EOF')
+    eof_count = scan.count(b'%%EOF')
     xref_count = len(re.findall(rb'(?m)(?:^|[\r\n])xref[\s\r\n]', scan)) + _count_pdf_name(scan, b'/XRef')
     has_prev = _has_pdf_name(scan, b'/Prev')
     is_linearized = _has_pdf_name(scan, b'/Linearized')
-    trailer_count = len(re.findall(rb'trailer\s*<<', scan))
+    trailer_count = len(re.findall(rb'trailer\s*<<', scan)) if b'trailer' in scan else 0
     linearized_std = is_linearized and eof_count <= 2 and trailer_count <= 2
     if (eof_count > 1 or has_prev or trailer_count > 1) and not linearized_std:
         detail = tr('发现 ') + f'{eof_count}' + tr(' 个 %%EOF、') + f'{trailer_count}' + tr(' 个 trailer')
@@ -477,11 +546,11 @@ def analyze_pdf(report, data):
         report.add('warn', tr('PDF 存在多次保存 / 增量更新痕迹'), detail)
     elif eof_count == 1 or linearized_std:
         report.add('ok', tr('PDF 只有一次完整的保存结构（无增量更新）'))
-    else:
+    elif not partial:
         report.add('warn', tr('未找到 PDF 结束标记 %%EOF'), tr('文件可能损坏或被截断'))
     if is_linearized:
         report.add('info', tr('PDF 经过线性化优化（适合网页快速打开）'))
-    info = _extract_info(visible)
+    info = _extract_info(scan_visible)
     labels = {'Title': tr('标题'), 'Author': tr('作者'), 'Creator': tr('创建软件'), 'Producer': tr('生成器'), 'CreationDate': tr('创建时间'), 'ModDate': tr('修改时间'), 'Subject': tr('主题'), 'Keywords': tr('关键词')}
     for k, label in labels.items():
         v = info.get(k)
@@ -532,7 +601,6 @@ def analyze_pdf(report, data):
     pages = len(re.findall(rb'/Type\s*/Page(?=[\x00\t\n\x0c\r ()<>\\[\\]{}/%]|$)', scan))
     if pages:
         report.fact(tr('页面数'), pages)
-    pos = scan_off.rfind(b'%%EOF')
     if pos != -1:
         tail_raw = data[pos + 5:].strip()
         if len(tail_raw) > 32:

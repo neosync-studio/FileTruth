@@ -48,16 +48,23 @@ def _office_meta(report, zf, names):
                 skipped_large = True
                 continue
             try:
-                txt = raw.decode('utf-8', 'replace')
+                root = ET.fromstring(raw)
             except Exception:
                 continue
-            if 'TargetMode="External"' in txt and 'hyperlink' not in n.lower():
-                for seg in txt.split('TargetMode="External"')[:30]:
-                    idx = seg.rfind('Target="')
-                    if idx != -1:
-                        val = _clip_text(seg[idx + 8:].split('"')[0], 300)
-                        if val and val not in ext_links:
-                            ext_links.append(val)
+            for elem in root.iter():
+                if not isinstance(elem.tag, str) or elem.tag.rsplit('}', 1)[-1] != 'Relationship':
+                    continue
+                mode = (elem.attrib.get('TargetMode') or elem.attrib.get('targetmode') or '').strip().lower()
+                if mode != 'external':
+                    continue
+                rel_type = (elem.attrib.get('Type') or '').lower()
+                if 'hyperlink' in rel_type:
+                    continue
+                target = (elem.attrib.get('Target') or '').strip()
+                if target:
+                    val = _clip_text(target, 300)
+                    if val and val not in ext_links:
+                        ext_links.append(val)
     if ext_links:
         report.add('info', tr('文档引用了 ') + f'{len(ext_links)}' + tr(' 个外部链接'), '、'.join(ext_links[:4])[:1200])
     core = {}
@@ -243,7 +250,8 @@ def analyze_zip(report, path, data, kind):
             report.add('warn', tr('压缩比异常高，疑似压缩炸弹'), f'{human_size(comp)}' + tr(' 解压后达 ') + f'{human_size(total)}')
         encrypted = [i for i in infos if getattr(i, 'flag_bits', 0) & 0x1]
         if encrypted:
-            report.add('info', tr('压缩包内含加密条目，已跳过全量 CRC 校验'), f'{len(encrypted)} ' + tr('个加密条目') + ': ' + '、'.join(names[:5]))
+            enc_names = [i.filename for i in encrypted]
+            report.add('info', tr('压缩包内含加密条目，已跳过全量 CRC 校验'), f'{len(encrypted)} ' + tr('个加密条目') + ': ' + '、'.join(enc_names[:5]))
         elif ratio_bomb or total > ZIP_CRC_TEST_LIMIT:
             report.add('info', tr('解压后体积较大或压缩比过高，已跳过全量 CRC 校验'), human_size(comp) + ' -> ' + human_size(total))
         else:

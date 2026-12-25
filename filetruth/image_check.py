@@ -246,7 +246,7 @@ def _check_exif(report, im):
         report.fact(tr('作者'), artist)
     if dto:
         report.fact(tr('拍摄时间'), dto)
-    elif dt:
+    if dt:
         report.fact(tr('修改时间'), dt)
     if dto and dt and (dt != dto):
         a, b = (_parse_dt(dto), _parse_dt(dt))
@@ -264,8 +264,6 @@ def _check_exif(report, im):
                 report.add('info', tr('图片包含 GPS 定位信息'), tr('拍摄地点坐标: ') + f'{lat}' + ', ' + f'{lon}' + tr('；发到网上前建议清除'))
     except Exception:
         pass
-    if not sw and (not make) and (not dto) and dt:
-        report.fact(tr('修改时间'), dt)
     try:
         thumb = exif.get_ifd(1)
         if isinstance(thumb, dict) and thumb.get(513):

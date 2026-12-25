@@ -678,8 +678,11 @@ class App:
                     self.errors.pop(path, None)
                     self.reports[path] = rep
                     self.tree.item(iid, values=(safe_display_text(os.path.basename(path)), rep.kind_label, VERDICT_LABEL[rep.verdict], human_size(rep.size)), tags=(rep.verdict,))
-                    if not self.tree.selection():
+                    sel = self.tree.selection()
+                    if not sel:
                         self.tree.selection_set(iid)
+                        self._on_select(None)
+                    elif iid in sel:
                         self._on_select(None)
                 else:
                     self.reports.pop(path, None)
@@ -690,6 +693,8 @@ class App:
                         size_txt = '?'
                     self.tree.item(iid, values=(safe_display_text(os.path.basename(path)), tr('分析失败'), tr('错误'), size_txt), tags=('danger',))
                     self._set_status(tr('分析失败: ') + safe_display_text(os.path.basename(path)))
+                    if iid in self.tree.selection():
+                        self._on_select(None)
                 changed = True
         except queue.Empty:
             pass
