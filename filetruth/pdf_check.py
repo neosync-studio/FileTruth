@@ -512,6 +512,35 @@ def _pdf_scan_view(visible):
     return bytes(out)
 
 
+_LINEARIZED_KEYS = (b'/L', b'/H', b'/O', b'/E', b'/N', b'/T')
+
+
+def _linearized_dict_status(scan, file_size):
+    m = re.search(_pdf_name_boundary(b'/Linearized'), scan[:4096])
+    if not m:
+        return (False, False)
+    first_eof = scan.find(b'%%EOF')
+    if first_eof >= 0 and m.start() > first_eof:
+        return (False, False)
+    left = scan.rfind(b'<<', max(0, m.start() - 2048), m.start())
+    if left < 0:
+        return (True, False)
+    end = _pdf_dict_end(scan, left)
+    if end < 0 or end <= m.start() or end - left > 16384:
+        return (True, False)
+    win = scan[left:end]
+    if not all(_has_pdf_name(win, k) for k in _LINEARIZED_KEYS):
+        return (True, False)
+    lm = re.search(_pdf_name_boundary(b'/L') + rb'\s+(\d+)', win)
+    if not lm:
+        return (True, False)
+    try:
+        lval = int(lm.group(1))
+    except Exception:
+        return (True, False)
+    return (True, lval == int(file_size))
+
+
 def analyze_pdf(report, data):
     m = re.match(b'%PDF-(\\d\\.\\d)', data[:1024])
     if m:
@@ -535,10 +564,11 @@ def analyze_pdf(report, data):
     eof_count = scan.count(b'%%EOF')
     xref_count = len(re.findall(rb'(?m)(?:^|[\r\n])xref[\s\r\n]', scan)) + _count_pdf_name(scan, b'/XRef')
     has_prev = _has_pdf_name(scan, b'/Prev')
-    is_linearized = _has_pdf_name(scan, b'/Linearized')
+    is_linearized, linearized_valid = _linearized_dict_status(scan, len(data))
     trailer_count = len(re.findall(rb'trailer\s*<<', scan)) if b'trailer' in scan else 0
-    linearized_std = is_linearized and eof_count <= 2 and trailer_count <= 2
-    if (eof_count > 1 or has_prev or trailer_count > 1) and not linearized_std:
+    linearized_std = is_linearized and linearized_valid and eof_count <= 2 and trailer_count <= 2
+    multi_save = eof_count > 1 or has_prev or trailer_count > 1
+    if multi_save and not linearized_std:
         detail = tr('发现 ') + f'{eof_count}' + tr(' 个 %%EOF、') + f'{trailer_count}' + tr(' 个 trailer')
         if has_prev:
             detail += tr('、存在 /Prev 增量引用')
@@ -546,9 +576,9 @@ def analyze_pdf(report, data):
         report.add('warn', tr('PDF 存在多次保存 / 增量更新痕迹'), detail)
     elif eof_count == 1 or linearized_std:
         report.add('ok', tr('PDF 只有一次完整的保存结构（无增量更新）'))
-    elif not partial:
+    elif pos < 0:
         report.add('warn', tr('未找到 PDF 结束标记 %%EOF'), tr('文件可能损坏或被截断'))
-    if is_linearized:
+    if is_linearized and (linearized_std or not multi_save):
         report.add('info', tr('PDF 经过线性化优化（适合网页快速打开）'))
     info = _extract_info(scan_visible)
     labels = {'Title': tr('标题'), 'Author': tr('作者'), 'Creator': tr('创建软件'), 'Producer': tr('生成器'), 'CreationDate': tr('创建时间'), 'ModDate': tr('修改时间'), 'Subject': tr('主题'), 'Keywords': tr('关键词')}

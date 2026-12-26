@@ -8,8 +8,8 @@ KIND_LABEL = {'jpeg': tr('JPEG 图片'), 'png': tr('PNG 图片'), 'gif': tr('GIF
 IMAGE_KINDS = {'jpeg', 'png', 'gif', 'bmp', 'webp', 'tiff'}
 ZIP_KINDS = {'zip', 'docx', 'xlsx', 'pptx', 'apk', 'jar'}
 EXT_MAP = {'.jpg': {'jpeg'}, '.jpeg': {'jpeg'}, '.jpe': {'jpeg'}, '.png': {'png'}, '.gif': {'gif'}, '.bmp': {'bmp'}, '.webp': {'webp'}, '.tif': {'tiff'}, '.tiff': {'tiff'}, '.pdf': {'pdf'}, '.exe': {'pe'}, '.dll': {'pe'}, '.sys': {'pe'}, '.scr': {'pe'}, '.cpl': {'pe'}, '.ocx': {'pe'}, '.com': {'pe'}, '.msi': {'ole'}, '.doc': {'ole'}, '.xls': {'ole'}, '.ppt': {'ole'}, '.docx': {'docx', 'zip'}, '.docm': {'docx', 'zip'}, '.xlsx': {'xlsx', 'zip'}, '.xlsm': {'xlsx', 'zip'}, '.pptx': {'pptx', 'zip'}, '.pptm': {'pptx', 'zip'}, '.zip': {'zip'}, '.apk': {'apk', 'zip'}, '.jar': {'jar', 'zip'}, '.rar': {'rar'}, '.7z': {'7z'}, '.gz': {'gzip'}, '.tgz': {'gzip'}, '.mp4': {'mp4'}, '.mov': {'mp4'}, '.m4v': {'mp4'}, '.m4a': {'mp4'}, '.3gp': {'mp4'}, '.wav': {'wav'}, '.mp3': {'mp3'}, '.db': {'sqlite'}, '.sqlite': {'sqlite'}, '.txt': {'text'}, '.md': {'text'}, '.csv': {'text'}, '.json': {'text'}, '.xml': {'text'}, '.html': {'html', 'text'}, '.htm': {'html', 'text'}, '.svg': {'html'}, '.js': {'script'}, '.jse': {'script'}, '.vbs': {'script'}, '.vbe': {'script'}, '.wsf': {'script'}, '.wsh': {'script'}, '.ps1': {'script'}, '.bat': {'script'}, '.cmd': {'script'}, '.hta': {'hta'}, '.url': {'url'}, '.lnk': {'lnk'}, '.reg': {'reg'}, '.iso': {'diskimage'}, '.img': {'diskimage'}, '.ini': {'text'}, '.log': {'text'}, '.py': {'text'}, '.c': {'text'}, '.h': {'text'}}
-EXECUTABLE_EXTS = {'.exe', '.scr', '.com', '.pif', '.bat', '.cmd', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.ps1', '.hta', '.msi', '.lnk', '.url', '.reg', '.dll'}
-DOC_EXTS = {'.pdf', '.doc', '.docx', '.docm', '.xls', '.xlsx', '.xlsm', '.ppt', '.pptx', '.pptm', '.jpg', '.jpeg', '.tif', '.tiff', '.png', '.bmp', '.gif', '.webp', '.svg', '.txt', '.md', '.markdown', '.csv', '.json', '.xml', '.html', '.htm', '.rtf', '.mp3', '.wav', '.mp4', '.mov', '.m4v', '.m4a', '.3gp', '.zip', '.rar', '.7z', '.gz', '.tgz', '.apk', '.jar', '.iso', '.img', '.js', '.vbs', '.vbe', '.wsf', '.ps1', '.bat', '.cmd', '.hta', '.py', '.lnk', '.url', '.reg'}
+EXECUTABLE_EXTS = {'.exe', '.scr', '.com', '.pif', '.bat', '.cmd', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.ps1', '.hta', '.msi', '.lnk', '.url', '.reg', '.dll', '.cpl'}
+DOC_EXTS = {'.pdf', '.doc', '.docx', '.docm', '.xls', '.xlsx', '.xlsm', '.ppt', '.pptx', '.pptm', '.jpg', '.jpeg', '.jpe', '.tif', '.tiff', '.png', '.bmp', '.gif', '.webp', '.svg', '.txt', '.md', '.markdown', '.csv', '.json', '.xml', '.html', '.htm', '.rtf', '.mp3', '.wav', '.mp4', '.mov', '.m4v', '.m4a', '.3gp', '.zip', '.rar', '.7z', '.gz', '.tgz', '.apk', '.jar', '.iso', '.img', '.js', '.vbs', '.vbe', '.wsf', '.ps1', '.bat', '.cmd', '.hta', '.py', '.lnk', '.url', '.reg'}
 PNG_SIG = b'\x89PNG\r\n\x1a\n'
 OLE_SIG = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'
 LNK_CLSID = b'\x01\x14\x02\x00\x00\x00\x00\x00\xc0\x00\x00\x00\x00\x00\x00\x46'
@@ -196,8 +196,18 @@ def _looks_html_strong(low, doc_ext=False):
         return True
     if tag in _HTML_RISKY_TAGS:
         return True
-    if not doc_ext and tag in _HTML_LEAD_TAGS and re.search(r'<(?:form|script|iframe)\b', low[:4096]):
-        return True
+    if tag in _HTML_LEAD_TAGS:
+        head = low[:4096]
+        if re.search(r'<(?:form|script|iframe)\b', head):
+            return True
+        if re.search(r'<[a-z][a-z0-9:-]*\b[^>]{0,500}\bon[a-z]{3,}\s*=', head):
+            return True
+        if re.search(r'<[a-z][a-z0-9:-]*\b[^>]{0,500}(?:href|src|action|formaction|xlink:href|data)\s*=\s*["\']?\s*(?:javascript|vbscript):', head):
+            return True
+        if re.search(r'<meta\b[^>]*http-equiv\s*=\s*["\']?\s*refresh\b', head):
+            return True
+        if re.search(r'<svg\b', head):
+            return True
     return False
 
 

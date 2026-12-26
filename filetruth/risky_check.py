@@ -5,6 +5,7 @@ import ntpath
 import os
 import re
 import struct
+from urllib.parse import urljoin, urlsplit
 
 _LNK_CLSID = b'\x01\x14\x02\x00\x00\x00\x00\x00\xc0\x00\x00\x00\x00\x00\x00\x46'
 _HIGH_RISK_PROXIES = {'cmd.exe', 'powershell.exe', 'pwsh.exe', 'wscript.exe', 'cscript.exe', 'mshta.exe', 'rundll32.exe', 'regsvr32.exe', 'conhost.exe', 'certutil.exe', 'bitsadmin.exe'}
@@ -394,10 +395,27 @@ def _html_parse_tag(text, start):
     return name, attrs, end + 1
 
 
-def _html_is_external_url(val):
-    v = html.unescape(val or '').strip()
-    v = re.sub(r'[\x00-\x20]+', '', v).lower()
-    return v.startswith('http://') or v.startswith('https://') or v.startswith('//')
+def _html_is_external_url(val, base_href=''):
+    raw = html.unescape(val or '').strip()
+    v = re.sub(r'[\x00-\x20]+', '', raw).lower()
+    if not v or v.startswith('#'):
+        return False
+    if v.startswith('http://') or v.startswith('https://') or v.startswith('//'):
+        return True
+    if re.match(r'^[a-z][a-z0-9+.-]*:', v):
+        return False
+    base = re.sub(r'[\x00-\x20]+', '', html.unescape(base_href or '').strip())
+    if not base:
+        return False
+    if base.lower().startswith('//'):
+        base = 'https:' + base
+    if not re.match(r'^https?://', base, re.I):
+        return False
+    try:
+        resolved = urlsplit(urljoin(base, raw))
+        return resolved.scheme.lower() in ('http', 'https') and bool(resolved.netloc)
+    except Exception:
+        return False
 
 
 def _html_is_script_scheme(val):
@@ -406,12 +424,87 @@ def _html_is_script_scheme(val):
     return v.startswith('javascript:') or v.startswith('vbscript:')
 
 
+_HTML_RAW_TEXT_TAGS = {'script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext'}
+
+
+def _html_tag_end(text, start):
+    quote = ''
+    i = start + 1
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == quote:
+                quote = ''
+        elif c in ('"', "'"):
+            quote = c
+        elif c == '>':
+            return i + 1
+        i += 1
+    return n
+
+
 def _strip_html_comments(text):
-    clean = re.sub(r'<!--.*?-->', ' ', text, flags=re.S)
-    return re.sub(r'<!--.*$', ' ', clean, flags=re.S)
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        lt = text.find('<', i)
+        if lt < 0:
+            out.append(text[i:])
+            break
+        if lt > i:
+            out.append(text[i:lt])
+        if text.startswith('<!--', lt):
+            end = text.find('-->', lt + 4)
+            out.append(' ')
+            if end < 0:
+                break
+            i = end + 3
+            continue
+        end = _html_tag_end(text, lt)
+        chunk = text[lt:end]
+        out.append(chunk)
+        m = re.match(r'<([A-Za-z][A-Za-z0-9:_-]*)', chunk)
+        if m and not chunk.startswith('</'):
+            name = m.group(1).lower()
+            if name in _HTML_RAW_TEXT_TAGS:
+                if name == 'plaintext':
+                    out.append(text[end:])
+                    break
+                close = re.search(r'</' + re.escape(name) + r'\s*>', text[end:], re.I)
+                if close:
+                    close_end = end + close.end()
+                    out.append(text[end:close_end])
+                    i = close_end
+                else:
+                    out.append(text[end:])
+                    break
+                continue
+        i = end
+    return ''.join(out)
 
 
-def _html_scan_flags(clean, depth=0):
+def _html_first_base_href(text):
+    n = len(text)
+    i = 0
+    while i < n:
+        lt = text.find('<', i)
+        if lt < 0:
+            return ''
+        if lt + 1 < n and text[lt + 1].isalpha():
+            name, attrs, tag_end = _html_parse_tag(text, lt)
+            if name == 'base' and attrs.get('href'):
+                return attrs.get('href') or ''
+            if name in ('script', 'style'):
+                close = re.search(r'</' + name + r'\s*>', text[tag_end:], re.I)
+                i = tag_end + close.end() if close else n
+                continue
+        i = lt + 1
+    return ''
+
+
+def _html_scan_flags(clean, depth=0, base_href=''):
     flags = {'has_script': False, 'has_event': False, 'has_iframe': False,
              'external_form': False, 'meta_refresh': False, 'dynamic': False,
              'script_scheme': False}
@@ -460,10 +553,11 @@ def _html_scan_flags(clean, depth=0):
                 if _html_is_script_scheme(aval):
                     flags['script_scheme'] = True
             if aname in ('action', 'formaction') and aval is not None:
-                if _html_is_external_url(aval):
+                if _html_is_external_url(aval, base_href):
                     flags['external_form'] = True
             if aname == 'srcdoc' and aval and depth < 3:
-                sub = _html_scan_flags(_strip_html_comments(html.unescape(aval)), depth + 1)
+                sub_clean = _strip_html_comments(html.unescape(aval))
+                sub = _html_scan_flags(sub_clean, depth + 1, _html_first_base_href(sub_clean))
                 for key, val in sub.items():
                     if val:
                         flags[key] = True
@@ -477,7 +571,7 @@ def analyze_html(report, data, path):
     low = clean.lower()
     issues = []
     danger = []
-    flags = _html_scan_flags(clean)
+    flags = _html_scan_flags(clean, base_href=_html_first_base_href(clean))
     has_script = flags['has_script']
     has_event = flags['has_event']
     has_iframe = flags['has_iframe']

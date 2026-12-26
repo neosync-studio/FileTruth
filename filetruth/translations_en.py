@@ -771,6 +771,7 @@ EN = {
     '文件超过 400MB，无法生成热力图': 'File exceeds 400MB; cannot render a heatmap',
     '图片像素过大，无法生成热力图': 'Image has too many pixels to render a heatmap',
     '图片像素过大，已跳过完整解码': 'Image has too many pixels; full decoding was skipped',
+    '像素数超过 Pillow 安全上限（DecompressionBombError），未执行完整解码': 'Pixel count exceeds Pillow safety limit (DecompressionBombError); full decoding was not performed',
     'PNG 文本块体积过大，已跳过': 'PNG text chunk is too large and was skipped',
     '解压后体积较大或压缩比过高，已跳过全量 CRC 校验': 'Archive is large or has a very high compression ratio; full CRC verification was skipped',
     '压缩包内部分条目过大，已跳过读取': 'Some archive entries are too large and were skipped',

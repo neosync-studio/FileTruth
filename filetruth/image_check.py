@@ -662,9 +662,18 @@ def _gif_check(report, data):
 
 
 def _is_pillow_text_limit_error(e):
-    msg = str(e)
-    return ('MAX_TEXT_CHUNK' in msg or 'MAX_TEXT_MEMORY' in msg
-            or ('Decompressed data too large' in msg) or ('Text chunk' in msg and 'large' in msg))
+    msg = str(e).lower()
+    return ('max_text_chunk' in msg or 'max_text_memory' in msg
+            or ('decompressed data too large' in msg)
+            or ('text chunk' in msg and 'large' in msg))
+
+
+def _is_pillow_decompression_bomb_error(e):
+    bomb_cls = getattr(Image, 'DecompressionBombError', None)
+    if bomb_cls is not None and isinstance(e, bomb_cls):
+        return True
+    msg = str(e).lower()
+    return 'decompressionbomb' in msg or ('image size' in msg and 'exceeds limit of' in msg and 'pixels' in msg)
 
 
 def analyze_image(report, data, path):
@@ -673,12 +682,15 @@ def analyze_image(report, data, path):
         return
     im = None
     pillow_text_skipped = False
+    pillow_bomb_skipped = False
     try:
         probe = Image.open(io.BytesIO(data))
         probe.verify()
     except Exception as e:
         if report.kind == 'png' and _is_pillow_text_limit_error(e):
             pillow_text_skipped = True
+        elif _is_pillow_decompression_bomb_error(e):
+            pillow_bomb_skipped = True
         else:
             report.add('danger', tr('图片未通过完整性校验'), f'{type(e).__name__}: {e}')
     try:
@@ -687,6 +699,8 @@ def analyze_image(report, data, path):
         im = None
         if report.kind == 'png' and _is_pillow_text_limit_error(e):
             pillow_text_skipped = True
+        elif _is_pillow_decompression_bomb_error(e):
+            pillow_bomb_skipped = True
         else:
             report.add('warn', tr('图片解码失败或不完整（可能被截断或损坏）'), f'{type(e).__name__}: {e}')
     if im is not None:
@@ -707,6 +721,8 @@ def analyze_image(report, data, path):
                 report.fact(tr('尺寸'), f'{im.width} x {im.height}')
                 report.fact(tr('色彩模式'), im.mode)
                 report.add('ok', tr('图片可以正常解码'), f'{im.format}  {im.width} x {im.height}  {im.mode}')
+    if pillow_bomb_skipped:
+        report.add('info', tr('图片像素过大，已跳过完整解码'), tr('像素数超过 Pillow 安全上限（DecompressionBombError），未执行完整解码'))
     if pillow_text_skipped:
         report.add('info', tr('PNG 文本块超出 Pillow 解析上限，已跳过文本解析'), tr('图像像素仍按正常流程检查'))
     if im is not None:
