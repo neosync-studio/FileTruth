@@ -134,9 +134,23 @@ def _looks_bmp(d):
     return off >= 14 + dib
 
 
-def _looks_mpeg_audio_header(d):
-    if len(d) < 4 or d[:2] == b'\xff\xfe' or d[0] != 0xFF or (d[1] & 0xE0) != 0xE0:
+def _looks_fffe_mpeg_chain(d):
+    try:
+        from .video_check import _parse_mpeg_header, _mpeg_compatible
+        first = _parse_mpeg_header(d, 0, len(d))
+        if not first:
+            return False
+        second = _parse_mpeg_header(d, first['frame_len'], len(d))
+        return bool(second and _mpeg_compatible(first, second))
+    except Exception:
         return False
+
+
+def _looks_mpeg_audio_header(d):
+    if len(d) < 4 or d[0] != 0xFF or (d[1] & 0xE0) != 0xE0:
+        return False
+    if d[:2] == b'\xff\xfe':
+        return _looks_fffe_mpeg_chain(d)
     vbits = (d[1] >> 3) & 3
     lbits = (d[1] >> 1) & 3
     if vbits == 1 or lbits == 0:

@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import sqlite3
-from .batch import VERDICT_LABEL, collect_files, scan_paths
+from .batch import LEVEL_LABEL, VERDICT_LABEL, collect_files, scan_paths
 from .engine import analyze_file
 from .util import human_size, safe_display_text
 
@@ -54,10 +54,47 @@ def _connect(db_path=None):
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute('CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, root TEXT NOT NULL, root_key TEXT NOT NULL, file_count INTEGER NOT NULL DEFAULT 0)')
-    conn.execute('CREATE TABLE IF NOT EXISTS entries (scan_id INTEGER NOT NULL, rel TEXT NOT NULL, path TEXT, size INTEGER, sha256 TEXT, mtime REAL, kind TEXT, kind_label TEXT, verdict TEXT, facts_json TEXT, PRIMARY KEY (scan_id, rel))')
+    conn.execute('CREATE TABLE IF NOT EXISTS entries (scan_id INTEGER NOT NULL, rel TEXT NOT NULL, path TEXT, size INTEGER, sha256 TEXT, mtime REAL, kind TEXT, kind_label TEXT, verdict TEXT, facts_json TEXT, findings_json TEXT, PRIMARY KEY (scan_id, rel))')
+    cols = {r[1] for r in conn.execute('PRAGMA table_info(entries)').fetchall()}
+    if 'findings_json' not in cols:
+        conn.execute('ALTER TABLE entries ADD COLUMN findings_json TEXT')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_scans_root_key ON scans(root_key, id)')
     conn.execute('CREATE TABLE IF NOT EXISTS meta_history (path_key TEXT PRIMARY KEY, path TEXT, revision INTEGER, updated_at TEXT)')
     return conn
+
+
+def _findings_json(findings):
+    data = [{'level': str(f.level), 'title': str(f.title), 'detail': str(f.detail)} for f in (findings or [])]
+    return safe_display_text(json.dumps(data, ensure_ascii=False))
+
+
+def _findings_items(raw):
+    try:
+        items = json.loads(raw or '[]')
+        out = []
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict) and item.get('level') and item.get('title') is not None:
+                    out.append((str(item.get('level', '')), str(item.get('title', '')), str(item.get('detail', ''))))
+        return out
+    except Exception:
+        return []
+
+
+def _save_meta_history(conn, fp, rep, revision, ts):
+    try:
+        rev = int(revision)
+    except (TypeError, ValueError):
+        return
+    key = _meta_key(fp)
+    row = conn.execute('SELECT revision FROM meta_history WHERE path_key = ?', (key,)).fetchone()
+    if row is not None and row[0] is not None:
+        try:
+            if rev < int(row[0]):
+                return
+        except (TypeError, ValueError):
+            pass
+    conn.execute('INSERT OR REPLACE INTO meta_history (path_key, path, revision, updated_at) VALUES (?, ?, ?, ?)', (key, safe_display_text(rep.path), rev, ts))
 
 
 def record_scan(root, db_path=None, workers=4, progress=None):
@@ -65,7 +102,9 @@ def record_scan(root, db_path=None, workers=4, progress=None):
     if not os.path.isdir(a):
         raise ValueError(tr('文件夹不存在: ') + a)
     files = collect_files([a], recursive=True)
-    reports = scan_paths([a], recursive=True, workers=workers, progress=progress)
+    reports = scan_paths([a], recursive=True, workers=workers, progress=progress, files=files)
+    if len(files) != len(reports):
+        raise RuntimeError(tr('历史快照文件列表与分析结果数量不一致'))
     ts = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     conn = _connect(db_path)
     try:
@@ -73,13 +112,13 @@ def record_scan(root, db_path=None, workers=4, progress=None):
         scan_id = cur.lastrowid
         rows = []
         pairs = []
-        for i, rep in enumerate(reports):
-            fp = files[i] if i < len(files) else rep.path
+        for fp, rep in zip(files, reports):
             pairs.append((fp, rep))
             rel = safe_display_text(_rel(fp, a))
             facts_json = safe_display_text(json.dumps(rep.facts, ensure_ascii=False))
-            rows.append((scan_id, rel, safe_display_text(rep.path), int(rep.size or 0), rep.hashes.get('sha256', ''), _safe_mtime(fp), rep.kind, rep.kind_label, rep.verdict, facts_json))
-        conn.executemany('INSERT OR REPLACE INTO entries (scan_id, rel, path, size, sha256, mtime, kind, kind_label, verdict, facts_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', rows)
+            findings_json = _findings_json(rep.findings)
+            rows.append((scan_id, rel, safe_display_text(rep.path), int(rep.size or 0), rep.hashes.get('sha256', ''), _safe_mtime(fp), rep.kind, rep.kind_label, rep.verdict, facts_json, findings_json))
+        conn.executemany('INSERT OR REPLACE INTO entries (scan_id, rel, path, size, sha256, mtime, kind, kind_label, verdict, facts_json, findings_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', rows)
         conn.commit()
         for fp, rep in pairs:
             rev = None
@@ -88,7 +127,7 @@ def record_scan(root, db_path=None, workers=4, progress=None):
             except Exception:
                 rev = None
             if rev is not None:
-                conn.execute('INSERT OR REPLACE INTO meta_history (path_key, path, revision, updated_at) VALUES (?, ?, ?, ?)', (_meta_key(fp), safe_display_text(rep.path), int(rev), ts))
+                _save_meta_history(conn, fp, rep, rev, ts)
         conn.commit()
         return {'id': scan_id, 'ts': ts, 'root': safe_display_text(a), 'file_count': len(reports)}
     finally:
@@ -172,6 +211,18 @@ def _change_detail(entry):
         names = list(facts.keys())[:6]
         more = '' if len(facts) <= 6 else tr(' 等 ') + f'{len(facts)}' + tr(' 项')
         parts.append(tr('变化字段: ') + tr('、').join(names) + more)
+    alerts = ch.get('findings') or []
+    if alerts:
+        desc = []
+        for item in alerts[:4]:
+            level = LEVEL_LABEL.get(item.get('level', ''), item.get('level', ''))
+            text = str(item.get('title', ''))
+            detail = str(item.get('detail', '') or '')
+            if detail:
+                text += tr('：') + detail
+            desc.append((level + ' ' + text).strip())
+        more = '' if len(alerts) <= 4 else tr(' 等 ') + f'{len(alerts)}' + tr(' 项')
+        parts.append(tr('新增告警: ') + tr('；').join(desc) + more)
     return tr('；').join(parts)
 
 
@@ -184,7 +235,7 @@ def diff_latest(root, db_path=None):
         return None
     conn = _connect(db_path)
     try:
-        old_rows = conn.execute('SELECT rel, path, size, sha256, mtime, kind, kind_label, verdict, facts_json FROM entries WHERE scan_id = ?', (scan['id'],)).fetchall()
+        old_rows = conn.execute('SELECT rel, path, size, sha256, mtime, kind, kind_label, verdict, facts_json, findings_json FROM entries WHERE scan_id = ?', (scan['id'],)).fetchall()
     finally:
         conn.close()
     old = {r['rel']: dict(r) for r in old_rows}
@@ -195,16 +246,27 @@ def diff_latest(root, db_path=None):
         pa = fa.get(rel)
         o = old.get(rel)
         if pa is not None and o is None:
-            st = os.stat(pa)
-            entries.append({'rel': rel, 'path': safe_display_text(pa), 'status': 'added', 'size_old': None, 'size_new': st.st_size, 'sha_old': None, 'sha_new': _sha256(pa), 'mtime_old': None, 'mtime_new': st.st_mtime, 'changes': None})
+            try:
+                st = os.stat(pa)
+                sha = _sha256(pa)
+            except OSError:
+                continue
+            entries.append({'rel': rel, 'path': safe_display_text(pa), 'status': 'added', 'size_old': None, 'size_new': st.st_size, 'sha_old': None, 'sha_new': sha, 'mtime_old': None, 'mtime_new': st.st_mtime, 'changes': None})
             summary['added'] += 1
             continue
         if pa is None and o is not None:
             entries.append({'rel': rel, 'path': o.get('path'), 'status': 'deleted', 'size_old': o.get('size'), 'size_new': None, 'sha_old': o.get('sha256'), 'sha_new': None, 'mtime_old': o.get('mtime'), 'mtime_new': None, 'changes': None})
             summary['deleted'] += 1
             continue
-        st = os.stat(pa)
-        sha = _sha256(pa)
+        if pa is not None:
+            try:
+                st = os.stat(pa)
+                sha = _sha256(pa)
+            except OSError:
+                pa = None
+                entries.append({'rel': rel, 'path': o.get('path'), 'status': 'deleted', 'size_old': o.get('size'), 'size_new': None, 'sha_old': o.get('sha256'), 'sha_new': None, 'mtime_old': o.get('mtime'), 'mtime_new': None, 'changes': None})
+                summary['deleted'] += 1
+                continue
         if sha != (o.get('sha256') or ''):
             changes = {'sha_changed': True}
             if int(st.st_size) != int(o.get('size') or 0):
@@ -219,6 +281,18 @@ def diff_latest(root, db_path=None):
                 fc = _fact_changes(o.get('facts_json'), rep.facts)
                 if fc:
                     changes['facts'] = fc
+                if o.get('findings_json') is not None:
+                    old_findings = _findings_items(o.get('findings_json'))
+                    new_findings = []
+                    for f in rep.findings:
+                        item = (str(f.level), str(f.title), str(f.detail))
+                        if item in old_findings:
+                            continue
+                        if item not in new_findings:
+                            new_findings.append(item)
+                    alerts = [{'level': lv, 'title': t, 'detail': d} for lv, t, d in new_findings if lv in ('warn', 'danger')]
+                    if alerts:
+                        changes['findings'] = alerts
             except Exception:
                 pass
             entries.append({'rel': rel, 'path': safe_display_text(pa), 'status': 'modified', 'size_old': o.get('size'), 'size_new': st.st_size, 'sha_old': o.get('sha256'), 'sha_new': sha, 'mtime_old': o.get('mtime'), 'mtime_new': st.st_mtime, 'changes': changes})

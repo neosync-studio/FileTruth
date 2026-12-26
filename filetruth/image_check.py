@@ -190,6 +190,11 @@ def _gps_dec(vals, ref):
         return None
 
 def _scan_xmp(report, data):
+    from .xmp import extract_xmp_packets
+    packets = extract_xmp_packets(data)
+    if not packets:
+        return
+    data = b'\n'.join(packets[:8])[:4 * 1024 * 1024]
     if b'adobe.com/xap' not in data and b'xmpmeta' not in data and (b'xmp:' not in data):
         return
     m = re.search(b'CreatorTool\\s*[=>]\\s*[\\"\']([^\\"\'<>]{1,120})', data)

@@ -1132,4 +1132,6 @@ EN.update({
     '（未找到完整的结束标记，文件可能被截断）': ' (complete end marker not found; file may be truncated)',
     '（解析到未知或损坏的数据块）': ' (encountered an unknown or corrupted data block)',
     '，实际可用 ': ', actually available ',
+    '历史快照文件列表与分析结果数量不一致': 'History snapshot file list and analysis result counts do not match',
+    '新增告警: ': 'New alerts: ',
 })

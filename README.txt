@@ -1,4 +1,4 @@
-FileTruth 文件真伪检测工具 0.4.3（预览版）
+FileTruth 文件真伪检测工具 0.4.4（预览版）
 ================================================
 提示：英文说明见 README.md。
 
@@ -15,7 +15,8 @@ Windows PowerShell 5.1 重定向生成的 UTF-16 LE 清单；清单解析到 0 �
 0.3.4 修复两处解析回归：PNG 数据块超过 100000 上限提前停止解析时，不再误报全部数据块 CRC 校验通过，并继续检查 IEND 之后的附加数据（找不到 IEND 时给出警告）；MP4 检测不再受前 64 个 free box 限制，并支持识别以 styp 开头、包含 moof 的 DASH/fMP4 分片，不再误报缺少 moov 盒。
 0.4.0 新增六组能力，仍然纯本地运行且不引入必须的新依赖：一键生成校验清单（sha256sum / CSV，CLI 与界面均支持）；文件时间线与文档身份卡，自动标出元数据时间矛盾（文本、HTML 报告与界面时间轴窗口）；可复验的 .ftcase 证据包，记录整包与每个文件的 SHA256；在截图热力图之外新增 ELA 与 JPEG Ghost 双压缩线索图；常见高风险下载文件体检（.lnk、.url、.reg、脚本、.hta、.html、.iso / .img）与双扩展名伪装识别；可选 ffmpeg 视频帧级分析（黑场 / 冻结 / 场景切换线索与缩略图导出），没有 ffmpeg 时自动回退到容器分析。
 0.4.0 预览版加固修复：JPEG 按结构扫描真实结束标记，后拼接另一张完整 JPEG 不再漏报；PNG 缺少 IEND 时不再误报全部 CRC 校验通过；ZIP 在尾部含伪造 EOCD 或拼接第二个压缩包时仍定位首个有效压缩包并继续解析；ZIP 内脚本扩展名纳入提示；纯文本中的 %PDF- 不再误判为 PDF；截断的 PE 可选头给出明确损坏结论，Authenticode 证书表不再被误报为附加数据；MP4 截断读取不再误报尾部数据；首次启动 --lang 不再弹出语言选择框或覆盖临时语言；GUI 分析失败会显示具体错误；GNU 转义清单与尾部空格文件名均能正确读取。
-0.4.3 预览版加固修复：BigTIFF 文件（II+\x00 / MM\x00+）现按 TIFF 识别；扩展双扩展名伪装识别范围（.tif/.tiff/.svg/.html/.htm/.md/.json/.xml/.js/.py 等常见类型），并补齐 .docm/.xlsm/.pptm 的扩展名映射；--make-manifest 拒绝覆盖输入目录中已有的普通文件，同时仍允许覆盖自己生成的旧清单；PDF 分析优化逐字节扫描，并在去除流数据后可见内容超过 16MB 时仅抽样扫描首尾等长部分，避免超大非流数据导致数分钟卡顿（完整文件仍参与哈希计算）；修复 QuickTime udta/ilst 元数据与 day 时间线事件、MP3 帧头校验、SVG/XHTML/HTML 内容嗅探、OOXML 关系目标、EXIF 时间字段、GUI 选中行完成刷新、加密 ZIP 条目列表、ISO 可疑扩展名以及 MP3/UTF-16 误判等问题；为新提示补齐英文与日文翻译。补充修复：HTML 注释剥离会跳过 style/script/textarea 等原始文本内容而不吞掉后续风险标签，并按 <base href> 解析相对表单 action；扩展改名 HTML 嗅探特征（内联事件、meta refresh、javascript: 链接）；双扩展名检测补齐 .jpe 与 .cpl；PDF 线性化校验要求文件开头存在真实线性化参数字典，伪造 /Linearized 不能掩盖增量更新，抽样扫描超大 PDF 时缺失 %%EOF 仍会告警；超过 Pillow 解压炸弹阈值的合法大图改为提示跳过完整解码而不再判为损坏；新增提示均补齐英文与日文翻译。
+0.4.3 预览版加固修复：BigTIFF 文件（II+\x00 / MM\x00+）现按 TIFF 识别；扩展双扩展名伪装识别范围（.tif/.tiff/.svg/.html/.htm/.md/.json/.xml/.js/.py 等常见类型），并补齐 .docm/.xlsm/.pptm 的扩展名映射；--make-manifest 拒绝覆盖输入目录中已有的普通文件，同时仍允许覆盖自己生成的旧清单；PDF 分析优化逐字节扫描，并在去除流数据后可见内容超过 16MB 时仅抽样扫描首尾等长部分，避免超大非流数据导致数分钟卡顿（完整文件仍参与哈希计算）；修复 QuickTime udta/ilst 元数据与 day 时间线事件、MP3 帧头校验、SVG/XHTML/HTML 内容嗅探、OOXML 关系目标、EXIF 时间字段、GUI 选中行完成刷新、加密 ZIP 条目列表、ISO 可疑扩展名以及 MP3/UTF-16 误判等问题；为新提示补齐英文与日文翻译。补充修复：HTML 注释剥离会跳过 style/script/textarea 等原始文本内容而不吞掉后续风险标签，并按 <base href> 解析相对表单 action；扩展改名 HTML 嗅探特征（内联事件、meta refresh、javascript: 链接）；双扩展名检测补齐 .jpe 与 .cpl；PDF 线性化校验要求文件开头存在真实线性化参数字典，伪造 /Linearized 不能掩盖增量更新，抽样扫描超大 PDF 时缺失 %%EOF 仍会告警；超过 Pillow 解压炸弹阈值的合法大图改为提示跳过完整解码而不再判为损坏；新增提示均补齐英文与日文翻译。再次补充修复：HTML 异常空注释（<!-->、<!--->、--!>）不再吞掉后续风险内容；HTML 风险扫描跳过 textarea/title/xmp/iframe/noembed/noframes/plaintext 等原始文本内容；超大 PDF 抽样路径按剥离流后的扫描视图判断缺失 %%EOF，流内假 EOF 不再掩盖告警。
+0.4.4 预览版聚焦解析边界与历史台账一致性：PDF 无结束标记的流在剥离时保留流前内容，超大 PDF 抽样路径按剥离流后的可见扫描窗口判断 %%EOF 与尾部追加，流内假标记不再掩盖或伪造尾部告警；HTML 异常空注释（<!-->、<!--->、--!>）不再吞掉后续风险内容，风险扫描跳过 textarea/title/xmp/iframe/noembed/noframes/plaintext 等原始文本元素，畸形属性解析保持线性耗时；历史台账保存 findings 并在文件夹对比中提示新增告警，保留历史最大 revision，record_scan 仅遍历目录一次以避免并发增删时路径与哈希错配；MP3 按规范计算 Layer I 帧长、提示 ID3v2 标签与首个音频帧之间的大段空白，并识别 FF FE 开头带 CRC 的 MPEG 帧头而不误判 UTF-16LE 文本；XMP 仅从真实容器块提取（JPEG APP1、PNG iTXt/tEXt/zTXt、WebP XMP、TIFF/BigTIFF 标签 700、GIF DataXMP），EXIF UserComment 或 GIF 注释中的伪 XMP 不再触发 Photoshop 告警或时间线事件，并正确处理超过 2MB 的 PNG IDAT 之后出现的 XMP；GUI 粘贴截图的临时 PNG 在清空列表和退出时清理；diff_latest 遇到遍历后消失的文件按删除处理；新增提示均补齐英文与日文翻译。
 0.4.2 预览版修复 0.4.1 内容嗅探引入的误报：仅当 [InternetShortcut] 与 <hta:application> 出现在文档开头时才作为快捷方式或 HTA 判定依据，源码或文档正文提及这些字符串不再被改判类型，同时避免恶意脚本因附带该字面量绕过脚本分析；Markdown 与纯文本以 <div align="center"> 等布局标签开头不再误判为 HTML，真实 HTML 与改名伪装成其他类型的 HTML 表单仍能识别；超过 400MB 分析读取窗口的 PE 文件不再误报节区被截断。
 0.4.1 预览版是在完整语义复查后的正确性与安全加固版本：生成校验清单、热力图与取证线索图拒绝通过硬链接或符号链接别名覆盖源文件（包括 .git 等被跳过目录内的文件）；CSV 清单按声明的算法校验哈希长度；--verify 对文本/CSV 畸形行显式计入格式错误而不再静默跳过；--verify --json、--expect 与多目标参数退出码保持一致；修正 MP4 截断与缺失轨道处理器、MPEG-2.5 标签与连续 ID3v2 标签处理；MP3 扫描整条帧链、估算时长并报告最后一帧之后的附加数据；加强 ZIP EOCD/嵌套/加密处理、PDF Info 提取/线性化与尾部检查、PNG 压缩文本预算、GIF 尾部与截断检查、PE 校验和与节区截断检查，以及改名后的 HTML、快捷方式、注册表与脚本内容嗅探；历史台账、文件夹对比、HTML/CSV 导出与 CLI/GUI 输出安全处理非 UTF-8 路径；修复时间线时区、亚秒 mtime 比较、HTML 实体与 javascript: 伪协议识别、GUI 预览缩放与临时目录清理。
 
@@ -230,7 +231,7 @@ Windows 为 %USERPROFILE%\.filetruth\config.json，Linux / macOS 为 ~/.filetrut
     场景切换、黑场与冻结在剪辑过的视频里可能属于正常现象；没有 ffmpeg 时只做容器分析。
     生成清单使用相对源目录的路径，清单放在别处校验时需加 --base 源目录；
     如果源目录里已存在另一个旧清单文件，生成新清单时会把它当作普通文件一并写入，除非输出路径正好覆盖它。
-11. 0.4.3 预览版已知边界：PDF 在 %%EOF 之后 32 字节以内的非空白追加会被当作填充忽略；
+11. 0.4.4 预览版已知边界：PDF 在 %%EOF 之后 32 字节以内的非空白追加会被当作填充忽略；
     PDF 去除流数据后可见内容仍超过 16MB 时，仅抽样扫描首尾等长部分（完整文件仍参与哈希计算）；
     加密 ZIP 条目因无口令无法读取内容，跳过全量 CRC 校验；加密 PDF 对象只做结构检查；
     ffmpeg 帧分析单步超时 20 秒，超时提示可能表述为无法解码；
@@ -288,4 +289,4 @@ HKEY_CURRENT_USER\Software\Classes\Directory\shell\FileTruth，关闭时删除�
 八、重新跑测试
   .venv\Scripts\python.exe tests\make_samples.py
   .venv\Scripts\python.exe tests\run_tests.py
-最近一次结果：Windows 本地 397 passed, 0 failed；云主机 Linux 405 passed, 0 failed（Python 3.10.12，Pillow 12.3.0 与 Pillow 10.4.0 均通过，tkinterdnd2 0.7.0，xvfb 下运行）。
+最近一次结果：Windows 本地 397 passed, 0 failed；云主机 Linux 438 passed, 0 failed（Python 3.10.12，Pillow 12.3.0 与 Pillow 10.4.0 均通过，tkinterdnd2 0.7.0，xvfb 下运行）。

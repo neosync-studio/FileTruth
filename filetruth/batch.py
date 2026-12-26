@@ -79,8 +79,11 @@ def output_conflicts_with_input_tree(out_path, roots):
                     pass
     return False
 
-def scan_paths(paths, recursive=True, workers=4, progress=None):
-    files = collect_files(paths, recursive)
+def scan_paths(paths, recursive=True, workers=4, progress=None, files=None):
+    if files is None:
+        files = collect_files(paths, recursive)
+    else:
+        files = list(files)
     results = []
 
     def work(fp):

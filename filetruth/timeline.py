@@ -118,41 +118,55 @@ def _check_default_time(dt, label, anomalies):
 
 
 def _xmp_values(data):
+    from .xmp import extract_xmp_packets
     vals = {}
-    try:
-        for tag in (b'<x:xmpmeta', b'<xmpmeta'):
-            pos = data.find(tag)
-            if pos == -1:
-                continue
-            close_tag = b'</x:xmpmeta>'
-            end = data.find(close_tag, pos)
-            if end == -1:
-                close_tag = b'</xmpmeta>'
-                end = data.find(close_tag, pos)
-            if end == -1 or end - pos > 2 * 1024 * 1024:
-                continue
-            chunk = data[pos:end + len(close_tag)].split(b'\x00', 1)[0]
-            root = ET.fromstring(chunk)
-            for el in root.iter():
-                local = el.tag.split('}')[-1]
-                text = (el.text or '').strip()
-                for attr, av in el.attrib.items():
-                    an = attr.split('}')[-1]
-                    if an in ('CreateDate', 'ModifyDate', 'MetadataDate', 'DateCreated', 'CreatorTool', 'Producer', 'Software') and av.strip():
-                        vals.setdefault(an, av.strip())
-                if local in ('CreateDate', 'ModifyDate', 'MetadataDate', 'DateCreated', 'CreatorTool', 'Producer', 'Software') and text:
-                    vals.setdefault(local, text)
+    packets = extract_xmp_packets(data)
+    if not packets:
+        return vals
+    for packet in packets[:8]:
+        if not packet or len(packet) > 2 * 1024 * 1024:
+            continue
+        try:
+            for tag in (b'<x:xmpmeta', b'<xmpmeta'):
+                pos = packet.find(tag)
+                if pos == -1:
+                    continue
+                close_tag = b'</x:xmpmeta>'
+                end = packet.find(close_tag, pos)
+                if end == -1:
+                    close_tag = b'</xmpmeta>'
+                    end = packet.find(close_tag, pos)
+                if end == -1 or end - pos > 2 * 1024 * 1024:
+                    continue
+                chunk = packet[pos:end + len(close_tag)].split(b'\x00', 1)[0]
+                root = ET.fromstring(chunk)
+                for el in root.iter():
+                    local = el.tag.split('}')[-1]
+                    text = (el.text or '').strip()
+                    for attr, av in el.attrib.items():
+                        an = attr.split('}')[-1]
+                        if an in ('CreateDate', 'ModifyDate', 'MetadataDate', 'DateCreated', 'CreatorTool', 'Producer', 'Software') and av.strip():
+                            vals.setdefault(an, av.strip())
+                    if local in ('CreateDate', 'ModifyDate', 'MetadataDate', 'DateCreated', 'CreatorTool', 'Producer', 'Software') and text:
+                        vals.setdefault(local, text)
+                break
+        except Exception:
+            pass
+        if vals:
             break
-    except Exception:
-        pass
     if not vals:
-        for key in ('CreateDate', 'ModifyDate', 'MetadataDate', 'DateCreated', 'CreatorTool', 'Producer'):
-            m = re.search((key + r'\s*(?:=\s*["\']|>)\s*([^"\'<>]{4,40})').encode('ascii'), data[:2 * 1024 * 1024])
-            if m:
-                try:
-                    vals[key] = m.group(1).decode('utf-8', 'replace').strip()
-                except Exception:
-                    pass
+        for packet in packets[:8]:
+            if not packet or len(packet) > 2 * 1024 * 1024:
+                continue
+            for key in ('CreateDate', 'ModifyDate', 'MetadataDate', 'DateCreated', 'CreatorTool', 'Producer'):
+                m = re.search((key + r'\s*(?:=\s*["\']|>)\s*([^"\'<>]{4,40})').encode('ascii'), packet[:2 * 1024 * 1024])
+                if m:
+                    try:
+                        vals[key] = m.group(1).decode('utf-8', 'replace').strip()
+                    except Exception:
+                        pass
+            if vals:
+                break
     return vals
 
 

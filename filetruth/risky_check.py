@@ -357,6 +357,9 @@ def analyze_script(report, data, path, is_hta=False):
         report.add('warn', tr('可执行脚本文件'), tr('扩展名 ') + f'{ext}' + tr(' 会被系统脚本宿主执行；即使内容看起来简单，也应确认来源后再打开'))
 
 
+_HTML_ATTR_RE = re.compile(r'([A-Za-z_:][-A-Za-z0-9_:.]*)\s*(?:=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'<>`]+)))?')
+
+
 def _html_parse_tag(text, start):
     n = len(text)
     i = start + 1
@@ -371,7 +374,7 @@ def _html_parse_tag(text, start):
             k += 1
         if k >= n or text[k] == '>':
             break
-        m = re.match(r'([A-Za-z_:][-A-Za-z0-9_:.]*)\s*(?:=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'<>`]+)))?', text[k:])
+        m = _HTML_ATTR_RE.match(text, k)
         if not m:
             k += 1
             continue
@@ -386,8 +389,8 @@ def _html_parse_tag(text, start):
             aval = None
         if aname not in attrs:
             attrs[aname] = aval
-        k += len(m.group(0))
-        if len(m.group(0)) == 0:
+        k = m.end()
+        if m.start() == m.end():
             k += 1
     end = text.find('>', k)
     if end < 0:
@@ -444,6 +447,29 @@ def _html_tag_end(text, start):
     return n
 
 
+def _html_raw_text_close(text, start, name):
+    pattern = re.compile(r'</' + re.escape(name) + r'(?=[\s/>])', re.I)
+    m = pattern.search(text, start)
+    if not m:
+        return -1, len(text)
+    return m.start(), _html_tag_end(text, m.start())
+
+
+def _html_comment_end(text, start):
+    n = len(text)
+    if start < n and text[start] == '>':
+        return start + 1
+    if text.startswith('->', start):
+        return start + 2
+    regular = text.find('-->', start)
+    bang = text.find('--!>', start)
+    if regular < 0 and bang < 0:
+        return -1
+    if bang < 0 or (regular >= 0 and regular < bang):
+        return regular + 3
+    return bang + 4
+
+
 def _strip_html_comments(text):
     out = []
     i = 0
@@ -456,11 +482,11 @@ def _strip_html_comments(text):
         if lt > i:
             out.append(text[i:lt])
         if text.startswith('<!--', lt):
-            end = text.find('-->', lt + 4)
             out.append(' ')
+            end = _html_comment_end(text, lt + 4)
             if end < 0:
                 break
-            i = end + 3
+            i = end
             continue
         end = _html_tag_end(text, lt)
         chunk = text[lt:end]
@@ -472,9 +498,8 @@ def _strip_html_comments(text):
                 if name == 'plaintext':
                     out.append(text[end:])
                     break
-                close = re.search(r'</' + re.escape(name) + r'\s*>', text[end:], re.I)
-                if close:
-                    close_end = end + close.end()
+                close_start, close_end = _html_raw_text_close(text, end, name)
+                if close_start >= 0:
                     out.append(text[end:close_end])
                     i = close_end
                 else:
@@ -496,9 +521,13 @@ def _html_first_base_href(text):
             name, attrs, tag_end = _html_parse_tag(text, lt)
             if name == 'base' and attrs.get('href'):
                 return attrs.get('href') or ''
-            if name in ('script', 'style'):
-                close = re.search(r'</' + name + r'\s*>', text[tag_end:], re.I)
-                i = tag_end + close.end() if close else n
+            if name in _HTML_RAW_TEXT_TAGS:
+                if name == 'plaintext':
+                    return ''
+                close_start, close_end = _html_raw_text_close(text, tag_end, name)
+                if close_start < 0:
+                    return ''
+                i = close_end
                 continue
         i = lt + 1
     return ''
@@ -527,16 +556,17 @@ def _html_scan_flags(clean, depth=0, base_href=''):
         name, attrs, tag_end = _html_parse_tag(clean, lt)
         if name == 'script':
             flags['has_script'] = True
-            close = re.search(r'</script\s*>', clean[tag_end:], re.I)
-            content_end = tag_end + close.start() if close else n
-            script_body = clean[tag_end:content_end].lower()
+            close_start, close_end = _html_raw_text_close(clean, tag_end, name)
+            if close_start < 0:
+                close_start = n
+            script_body = clean[tag_end:close_start].lower()
             if re.search(r'(eval\s*\(|atob\s*\(|unescape\s*\(|document\.write\s*\()', script_body):
                 flags['dynamic'] = True
-            i = tag_end + close.end() if close else n
+            i = close_end
             continue
         if name == 'style':
-            close = re.search(r'</style\s*>', clean[tag_end:], re.I)
-            i = tag_end + close.end() if close else n
+            _, close_end = _html_raw_text_close(clean, tag_end, name)
+            i = close_end
             continue
         if name == 'iframe':
             flags['has_iframe'] = True
@@ -561,6 +591,12 @@ def _html_scan_flags(clean, depth=0, base_href=''):
                 for key, val in sub.items():
                     if val:
                         flags[key] = True
+        if name in _HTML_RAW_TEXT_TAGS:
+            if name == 'plaintext':
+                break
+            _, close_end = _html_raw_text_close(clean, tag_end, name)
+            i = close_end
+            continue
         i = tag_end
     return flags
 

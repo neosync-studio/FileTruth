@@ -409,11 +409,11 @@ def _strip_streams(data, preserve_offsets=False):
             if start >= 0:
                 end = _find_endstream(data, start)
                 if end < 0:
+                    out += data[i:j]
                     if preserve_offsets:
-                        out += data[i:j]
                         out += _blank_bytes(data[j:])
                     else:
-                        out += data[i:]
+                        out.append(32)
                     break
                 if preserve_offsets:
                     out += data[i:start]
@@ -549,18 +549,29 @@ def analyze_pdf(report, data):
         report.add('warn', tr('文件头缺少 %PDF- 标识'), tr('不符合标准 PDF 开头，可能是改后缀得到的文件'))
     visible = _strip_streams(data)
     partial = len(visible) > PDF_MAX_SCAN_BYTES
+    half = PDF_MAX_SCAN_BYTES // 2
     if partial:
         scan_visible = _pdf_scan_window(visible)
         report.add('info', tr('PDF 去除流数据后仍超过 ') + f'{PDF_MAX_SCAN_BYTES // (1024 * 1024)}' + tr(' MB，仅抽样扫描首尾部分'), tr('完整文件仍参与哈希计算；超大的非流数据部分未逐字节扫描'))
     else:
         scan_visible = visible
     scan = _pdf_scan_view(scan_visible)
+    tail_view = data
+    tail_pos = -1
     if partial:
-        pos = data.rfind(b'%%EOF')
+        pos = scan.rfind(b'%%EOF')
+        if pos >= 0:
+            if pos < half:
+                tail_view = visible
+                tail_pos = pos
+            elif pos > half:
+                tail_view = visible
+                tail_pos = len(visible) - half + (pos - (half + 1))
     else:
         visible_off = _strip_streams(data, preserve_offsets=True)
         scan_off = _pdf_scan_view(visible_off)
         pos = scan_off.rfind(b'%%EOF')
+        tail_pos = pos
     eof_count = scan.count(b'%%EOF')
     xref_count = len(re.findall(rb'(?m)(?:^|[\r\n])xref[\s\r\n]', scan)) + _count_pdf_name(scan, b'/XRef')
     has_prev = _has_pdf_name(scan, b'/Prev')
@@ -631,7 +642,7 @@ def analyze_pdf(report, data):
     pages = len(re.findall(rb'/Type\s*/Page(?=[\x00\t\n\x0c\r ()<>\\[\\]{}/%]|$)', scan))
     if pages:
         report.fact(tr('页面数'), pages)
-    if pos != -1:
-        tail_raw = data[pos + 5:].strip()
+    if tail_pos != -1:
+        tail_raw = tail_view[tail_pos + 5:].strip()
         if len(tail_raw) > 32:
             report.add('warn', tr('PDF 结尾标记之后还有 ') + f'{len(tail_raw)}' + tr(' 字节多余内容'), tr('可能在正常文档后面追加了数据'))

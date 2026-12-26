@@ -70,6 +70,7 @@ class App:
         self.queue = queue.Queue()
         self.tasks = queue.Queue()
         self.counter = 0
+        self._clip_temp_files = set()
         for _ in range(4):
             threading.Thread(target=self._worker_loop, daemon=True).start()
         self._build_ui()
@@ -239,6 +240,7 @@ class App:
             os.makedirs(tmpdir, exist_ok=True)
             stamp = time.strftime('%Y%m%d_%H%M%S') + '_' + f'{int(time.time() * 1000) % 1000:03d}'
             out = os.path.join(tmpdir, 'clip_' + stamp + '.png')
+            self._clip_temp_files.add(out)
             if getattr(data, 'mode', '') == 'RGBA':
                 data.save(out, 'PNG')
             else:
@@ -248,6 +250,29 @@ class App:
             return
         self.add_file(out)
         self._set_status(tr('已从剪贴板粘贴截图并加入分析'))
+
+    def _cleanup_clip_temps(self):
+        for p in list(self._clip_temp_files):
+            try:
+                if os.path.isfile(p):
+                    os.remove(p)
+            except Exception:
+                pass
+            self._clip_temp_files.discard(p)
+        try:
+            import tempfile
+            tmpdir = os.path.join(tempfile.gettempdir(), 'filetruth_clip')
+            if os.path.isdir(tmpdir) and not os.listdir(tmpdir):
+                os.rmdir(tmpdir)
+        except Exception:
+            pass
+
+    def _on_close(self):
+        self._cleanup_clip_temps()
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
 
     def _show_heatmap(self):
         path = self._current_path()
@@ -838,6 +863,7 @@ class App:
         self._set_status(tr('右键菜单已开启') if want else tr('右键菜单已关闭'))
 
     def _clear(self):
+        self._cleanup_clip_temps()
         for iid in self.tree.get_children():
             self.tree.delete(iid)
         self.reports.clear()
@@ -871,9 +897,16 @@ def main(paths=None):
     except Exception:
         pass
     app = App(root)
+    try:
+        root.protocol('WM_DELETE_WINDOW', app._on_close)
+    except Exception:
+        pass
     for p in paths or []:
         app.add_path(p)
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        app._cleanup_clip_temps()
     return 0
 if __name__ == '__main__':
     main()

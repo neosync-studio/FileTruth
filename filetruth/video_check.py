@@ -559,7 +559,7 @@ def _parse_mpeg_header(data, i, end=None):
     if bitrate <= 0 or samplerate <= 0:
         return None
     if layer == 1:
-        frame_len = ((12 * bitrate * 1000 // samplerate) + padding) * 4
+        frame_len = (48 * bitrate * 1000 // samplerate) + padding * 4
         samples = 384
     elif layer == 2:
         frame_len = (144 * bitrate * 1000 // samplerate) + padding
@@ -883,7 +883,7 @@ def analyze_mp3(report, data):
     summary = _summarize_mpeg_chain(data, frame['offset'], audio_end)
     if summary['duration'] > 0:
         report.fact(tr('约时长'), f"{summary['duration']:.2f}" + tr(' 秒'))
-    if pos > frame['offset'] and frame['offset'] - pos > 0:
+    if frame['offset'] > pos:
         gap = frame['offset'] - pos
         if gap > 4096:
             report.add('info', tr('ID3v2 标签与首个音频帧之间有较大空白'), human_size(gap) + tr('，可能是标签填充，也可能夹带数据'))
